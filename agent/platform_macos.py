@@ -671,6 +671,10 @@ def find_game_window(*, toolkit_cls=None, quartz=None) -> MacWindowInfo | None:
                     )
                 else:
                     info = MacWindowInfo(window_id=wid, class_name=cls_name, window_name=win_name)
+                # Ignore invisible/dummy Wine helper windows (e.g. 0x0 or 500x500 untitled) during startup.
+                if q is not None and (info.width < 640 or info.height < 360):
+                    if not GAME_TITLE_PATTERN.fullmatch(info.window_name):
+                        continue
                 # Prefer exact bundle ID + game title match, then larger window area.
                 priority = 0
                 if cls_name in GAME_BUNDLE_IDS:
@@ -744,10 +748,20 @@ def is_window_minimized(window_id: int, *, quartz=None) -> bool:
     return not info.is_onscreen
 
 
+def _pump_runloop_briefly() -> None:
+    try:
+        from Foundation import NSDate, NSRunLoop  # type: ignore
+
+        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.005))
+    except Exception:
+        pass
+
+
 def get_frontmost_pid(*, appkit=None) -> int | None:
     ak = appkit if appkit is not None else _import_appkit()
     if ak is not None:
         try:
+            _pump_runloop_briefly()
             ws = ak.NSWorkspace.sharedWorkspace()
             app = ws.frontmostApplication()
             if app is not None:
@@ -780,7 +794,23 @@ def is_window_foreground(window_id: int, *, quartz=None, appkit=None) -> bool:
     if info is None or info.owner_pid <= 0 or not info.is_onscreen:
         return False
     front_pid = get_frontmost_pid(appkit=appkit)
-    return front_pid is not None and front_pid == info.owner_pid
+    if front_pid is not None and front_pid == info.owner_pid:
+        return True
+    # Wine/MacGacha may spawn multiple sibling processes sharing the same game bundle/name.
+    ak = appkit if appkit is not None else _import_appkit()
+    if ak is not None:
+        try:
+            front_app = ak.NSWorkspace.sharedWorkspace().frontmostApplication()
+            if front_app is not None:
+                bid = str(front_app.bundleIdentifier() or "")
+                lname = str(front_app.localizedName() or "")
+                if bid and (bid in GAME_BUNDLE_IDS or bid.startswith(GAME_BUNDLE_PREFIX)):
+                    return True
+                if GAME_TITLE_PATTERN.fullmatch(lname) and GAME_TITLE_PATTERN.fullmatch(info.window_name):
+                    return True
+        except Exception:
+            pass
+    return False
 
 
 def focus_window(
@@ -1698,7 +1728,13 @@ def launch_game_macos(
     """Launch MacGacha on macOS and wait until the 《星布谷地》 window appears."""
     found = find_game_window()
     if found is None:
-        subprocess.Popen(["open", "-a", str(program)])
+        if "macgacha" in program.name.lower():
+            game_id = os.environ.get("MAAPETIT_MACGACHA_GAME_ID", "petit-planet-cn").strip() or "petit-planet-cn"
+            subprocess.Popen(
+                ["/usr/bin/open", "-a", str(program), f"macgacha://play/{game_id}", "--args", "--macgacha-shortcut"]
+            )
+        else:
+            subprocess.Popen(["open", "-a", str(program)])
     record["stage"] = "wait_game"
     if save_record is not None:
         save_record(record)

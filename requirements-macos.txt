@@ -1,0 +1,12 @@
+# macOS (Apple Silicon / Python 3.12) runtime dependencies for MaaPetit.
+# Core automation & vision stack matching Windows requirements.txt:
+maafw==5.14.2
+MaaAgentBinary==1.0.1
+numpy==1.26.4
+opencv-python==4.10.0.84
+scipy==1.13.1
+StrEnum==0.4.15
+
+# macOS native window / Quartz 3D camera / AppKit foreground activation bridges:
+pyobjc-framework-Quartz>=10.0
+pyobjc-framework-Cocoa>=10.0

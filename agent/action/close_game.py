@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import re
+import sys
 import time as wall_time
 
 from maa.custom_action import CustomAction
@@ -67,6 +68,15 @@ class CloseGameAction(CustomAction):
         params = parse_custom_param(argv.custom_action_param)
         force_kill = bool(params.get("force_kill", True))
         graceful_wait = max(1.0, min(20.0, float(params.get("graceful_wait", 6.0))))
+
+        if sys.platform == "darwin":
+            from platform_macos import close_game_macos
+            return close_game_macos(
+                runtime,
+                force_kill=force_kill,
+                graceful_wait=graceful_wait,
+                sleep_fn=_sleep_stoppable,
+            )
 
         if os.name != "nt":
             runtime.log("关闭游戏仅支持 Windows 端。")

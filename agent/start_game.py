@@ -60,6 +60,9 @@ def startup_step(record, stage):
 
 def focus_window(hwnd):
     """Activate once at startup, then verify without repeatedly stealing focus."""
+    if sys.platform == "darwin":
+        from platform_macos import focus_window as _mac_focus_window
+        return _mac_focus_window(hwnd)
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.IsWindow.argtypes = [wintypes.HWND]
@@ -118,6 +121,9 @@ def focus_window(hwnd):
 
 
 def game_window():
+    if sys.platform == "darwin":
+        from platform_macos import find_game_window_tuple
+        return find_game_window_tuple()
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
@@ -174,6 +180,9 @@ def game_window():
 
 def resolve_program(value):
     """Accept the official miHoYo Launcher (HoYoPlay), or locate it from PetitPlanet.exe."""
+    if sys.platform == "darwin":
+        from platform_macos import resolve_mac_launcher
+        return resolve_mac_launcher(value)
     if value:
         path = Path(os.path.expandvars(value.strip().strip('"'))).expanduser()
         if path.is_file():
@@ -359,6 +368,9 @@ class LauncherRuntime:
 
 
 def launch_game(program, timeout, record):
+    if sys.platform == "darwin":
+        from platform_macos import launch_game_macos
+        return launch_game_macos(program, timeout, record, save_record=save_record)
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
     from maa.library import Library
     from maa.tasker import Tasker
@@ -423,6 +435,9 @@ def launch_game(program, timeout, record):
 
 def prepare_game(timeout, record):
     """Keep the batch disconnected until hot updates and restarts are complete."""
+    if sys.platform == "darwin":
+        from platform_macos import prepare_game_macos
+        return prepare_game_macos(ROOT, timeout, record, save_record=save_record)
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
     from maa.library import Library
     from maa.controller import Win32Controller
@@ -551,8 +566,8 @@ def main():
     code = 1
     fault_log = None
     try:
-        if os.name != "nt":
-            raise RuntimeError("启动游戏任务仅支持 Windows。")
+        if os.name != "nt" and sys.platform != "darwin":
+            raise RuntimeError("启动游戏任务仅支持 Windows 或 macOS。")
         save_record(record)
         import faulthandler
         fault_log = REPORT.with_suffix(".fault.log").open("w", encoding="utf-8")

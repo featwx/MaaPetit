@@ -77,7 +77,10 @@ class OrtCtypesError(RuntimeError):
 
 
 def find_onnxruntime_dll(explicit_path: str | Path | None = None) -> Path | None:
-    """Locate MaaFramework's bundled `onnxruntime_maa.dll` on Windows."""
+    """Locate MaaFramework's bundled `onnxruntime_maa.dll` on Windows (or `.dylib` on macOS)."""
+    if sys.platform == "darwin":
+        from platform_macos import find_onnxruntime_dylib
+        return find_onnxruntime_dylib(explicit_path)
     if os.name != "nt":
         return None
     candidates: list[Path] = []
@@ -130,7 +133,7 @@ class _OrtRuntime:
     """Process-wide shared ONNX Runtime C API binding (`OrtEnv` + CPU `OrtMemoryInfo`)."""
 
     def __init__(self, dll_path: Path) -> None:
-        if os.name != "nt":
+        if os.name != "nt" and sys.platform != "darwin":
             raise OrtCtypesError("onnxruntime_maa.dll ctypes backend is Windows-only")
         self.dll_path = Path(dll_path).resolve()
         self._dll_dir_handle = (
@@ -140,7 +143,11 @@ class _OrtRuntime:
         )
         self.env = ctypes.c_void_p(0)
         try:
-            self._lib = ctypes.WinDLL(str(self.dll_path))
+            self._lib = (
+                ctypes.WinDLL(str(self.dll_path))
+                if os.name == "nt"
+                else ctypes.CDLL(str(self.dll_path))
+            )
             self._lib.OrtGetApiBase.argtypes = []
             self._lib.OrtGetApiBase.restype = ctypes.POINTER(_OrtApiBase)
 

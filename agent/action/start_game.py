@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import os
+import sys
 import time as wall_time
 
 from maa.custom_action import CustomAction
@@ -69,6 +70,9 @@ def _is_in_game_ready(runtime: Runtime, frame) -> bool:
 
 
 def _is_hwnd_alive(runtime: Runtime) -> bool:
+    if sys.platform == "darwin":
+        from platform_macos import is_controller_window_alive
+        return is_controller_window_alive(runtime.controller)
     if os.name != "nt":
         return True
     try:

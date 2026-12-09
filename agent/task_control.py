@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
+import sys
 import threading
 import time as wall_time
 import traceback
@@ -227,6 +228,18 @@ class ForegroundSession:
             self._observed_foreground = None
             self.generation += 1
 
+    @staticmethod
+    def _adapter_window_alive(adapter) -> bool:
+        if hasattr(adapter, "window_alive"):
+            return bool(adapter.window_alive())
+        return bool(adapter.user32.IsWindow(adapter.hwnd))
+
+    @staticmethod
+    def _focus_adapter_window(adapter) -> bool:
+        if sys.platform == "darwin" and hasattr(adapter, "_activate_window"):
+            return bool(adapter._activate_window(adapter.hwnd))
+        return bool(adapter.controller.post_key_up(18).wait().succeeded)
+
     def wait(self, adapter=None, *, require_foreground=False, allow_background=False):
         if self.waiting:
             return
@@ -235,7 +248,7 @@ class ForegroundSession:
                 from navigation.controller import ForegroundInput
                 self.adapter = ForegroundInput(self.controller, self.stopped)
             adapter = self.adapter
-        if not adapter.user32.IsWindow(adapter.hwnd):
+        if not self._adapter_window_alive(adapter):
             self.window_closed()
         bg_capable = bool(
             (allow_background or self._allow_background)
@@ -248,7 +261,7 @@ class ForegroundSession:
             self.started = True
             # Keep automatic startup focus for foreground tasks, never steal focus in background UI mode.
             if not self._background_observation and not bg_capable and not adapter.foreground():
-                if not adapter.controller.post_key_up(18).wait().succeeded:
+                if not self._focus_adapter_window(adapter):
                     raise NavigationError("未能自动聚焦游戏，请检查窗口连接。")
                 # Give Unity ~180ms after WM_ACTIVATE so Raw Input re-binds and won't swallow the first key
                 # (matching the 0.15s foreground stability settle used on mid-task refocus recovery).
@@ -271,7 +284,7 @@ class ForegroundSession:
                 while adapter.minimized():
                     if self.stopped() or adapter.stopped():
                         raise TaskStopped("任务已停止。")
-                    if not adapter.user32.IsWindow(adapter.hwnd):
+                    if not self._adapter_window_alive(adapter):
                         self.window_closed()
                     wall_time.sleep(0.08)
                 self.generation += 1
@@ -306,7 +319,7 @@ class ForegroundSession:
             while True:
                 if self.stopped() or adapter.stopped():
                     raise TaskStopped("任务已停止。")
-                if not adapter.user32.IsWindow(adapter.hwnd):
+                if not self._adapter_window_alive(adapter):
                     self.window_closed()
                 now = wall_time.monotonic()
                 if adapter.foreground():
@@ -318,7 +331,7 @@ class ForegroundSession:
                     # Spaced out so a user alt-tabbing away can still reach the stop button.
                     if bring_back and (refocused_at is None or now-refocused_at >= REFOCUS_INTERVAL):
                         refocused_at = now
-                        adapter.controller.post_key_up(18).wait()
+                        self._focus_adapter_window(adapter)
                 wall_time.sleep(.05)
             self.generation += 1
             self.notify("游戏已回到前台，任务继续。")

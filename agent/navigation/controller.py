@@ -6,6 +6,7 @@ from ctypes import wintypes
 import logging
 import os
 import re
+import sys
 import time as wall_time
 from task_control import task_time as time
 
@@ -76,6 +77,13 @@ def is_win32_controller_info(info: object) -> bool:
 
 class ForegroundInput:
     """Bounded Maa key pulses. Stop/focus loss always releases held keys."""
+
+    def __new__(cls, *args, **kwargs):
+        if cls is ForegroundInput and sys.platform == "darwin" and (args or kwargs):
+            from platform_macos import MacOSForegroundInput
+            return super().__new__(MacOSForegroundInput)
+        return super().__new__(cls)
+
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         self.controller = controller
         self.stopped = stopped
@@ -1020,6 +1028,9 @@ def relative_camera(controller, dx: int, dy: int) -> bool:
     This is part of the application, not a computer-use testing workaround.
     No background or arbitrary-window injection is supported.
     """
+    if sys.platform == "darwin":
+        from platform_macos import relative_camera_macos
+        return relative_camera_macos(controller, dx, dy)
     if (type(dx) is not int or type(dy) is not int
             or abs(dx) > MAX_CAMERA_PIXELS or abs(dy) > 300):
         return False
@@ -1206,7 +1217,12 @@ def scroll_controller(
         if is_stopped() or not is_ready():
             return False
         if not controller.post_scroll(scroll_dx, scroll_dy).wait().succeeded:
-            return False
+            if sys.platform == "darwin":
+                from platform_macos import scroll_wheel
+                if not scroll_wheel(scroll_dx, scroll_dy):
+                    return False
+            else:
+                return False
         if idx + 1 < repeat and gap > 0.0:
             if slp(gap) is False:
                 return False

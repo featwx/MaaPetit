@@ -18,6 +18,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time as wall_time
 import uuid
@@ -200,6 +201,8 @@ def yield_for_user_idle(
     longer pause (1000ms) when the user is typing/working in another app so
     active typing or IME candidate selection is not interrupted.
     """
+    if sys.platform == "darwin":
+        return not (stopped and stopped()) and (ready is None or bool(ready()))
     pair = _apis()
     if pair is None:
         return True
@@ -281,6 +284,8 @@ def yield_for_user_mouse(
     button_budget_s: float = _DEFAULT_BUTTON_YIELD_S,
 ) -> bool:
     """Wait briefly when the user is holding a mouse button or actively sweeping the cursor."""
+    if sys.platform == "darwin":
+        return not (stopped and stopped()) and (ready is None or bool(ready()))
     pair = _apis()
     if pair is None:
         return True
@@ -716,6 +721,14 @@ def guarded_borrowed_cursor(
     """Yield for active user mouse input, intercept & accumulate motion during borrow, and restore with delta."""
     if not enabled:
         yield BorrowLease(True)
+        return
+    if sys.platform == "darwin":
+        ok = (
+            not (stopped and stopped())
+            and (ready is None or bool(ready()))
+            and (clickable_check is None or bool(clickable_check(screen_x, screen_y)))
+        )
+        yield BorrowLease(ok)
         return
     pair = _apis()
     if pair is None:

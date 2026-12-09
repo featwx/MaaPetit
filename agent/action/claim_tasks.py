@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time as wall_time
 
 import cv2
@@ -826,6 +827,9 @@ class ClaimFootprintsAction(CustomAction):
 
 def _get_clipboard_text() -> str | None:
     """Read current UTF-16LE text from the Windows clipboard if available."""
+    if sys.platform == "darwin":
+        from platform_macos import get_clipboard_text
+        return get_clipboard_text()
     if os.name != "nt":
         return None
     CF_UNICODETEXT = 13
@@ -879,6 +883,9 @@ def _get_clipboard_text() -> str | None:
 
 def _set_clipboard_text(text: str) -> bool:
     """Write UTF-16LE text to the Windows clipboard for IME-safe one-click pasting."""
+    if sys.platform == "darwin":
+        from platform_macos import set_clipboard_text
+        return set_clipboard_text(text)
     if os.name != "nt":
         return False
     CF_UNICODETEXT = 13

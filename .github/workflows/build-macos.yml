@@ -2,6 +2,15 @@ name: Build macOS arm64
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub hosted macOS arm64 runner'
+        type: choice
+        default: macos-14
+        options:
+          - macos-14
+          - macos-15
+          - macos-26
   push:
     branches:
       - feat/macos-port
@@ -24,7 +33,7 @@ env:
 jobs:
   build-macos-arm64:
     name: Build MaaPetit.app & DMG (Apple Silicon)
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-14' }}
     timeout-minutes: 60
     steps:
       - name: Checkout repository

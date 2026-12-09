@@ -25,7 +25,7 @@ import time
 from uuid import uuid4
 
 from daily.clock import server_day_key
-from file_io import read_json, write_json
+from file_io import data_root, read_json, write_json
 from fish_rarity import RARE_TIERS, resolve_fish_rarity
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ VALID_MODES = ("spot", "coastal", "bazaar_bridge", "assist")
 
 
 def stats_dir(root: Path | None = None) -> Path:
-    base = Path(root) if root is not None else ROOT
+    base = Path(root) if root is not None else data_root(ROOT)
     return base / "config" / "fishing_stats"
 
 

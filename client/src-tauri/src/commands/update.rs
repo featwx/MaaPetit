@@ -1,6 +1,7 @@
 //! 更新安装相关命令
 //!
 //! 提供解压、增量/全量更新、文件移动等功能
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use log::{info, warn};
 
@@ -228,6 +229,17 @@ pub fn apply_incremental_update(
     deleted_files: Vec<String>,
     deleted_dirs: Option<Vec<String>>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (extract_dir, target_dir, deleted_files, deleted_dirs);
+        return Err(
+            "macOS 版本已禁用应用内覆盖更新（避免误下 Windows 包破坏 .app），请前往 GitHub 下载最新 .dmg 安装包。"
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
     info!("apply_incremental_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
     info!("deleted_files: {:?}", deleted_files);
@@ -294,12 +306,24 @@ pub fn apply_incremental_update(
         info!("apply_incremental_update success");
     }
     Ok(())
+    }
 }
 
 /// 应用全量更新：将与新包根目录同名的文件夹/文件移动到 old 文件夹，然后复制新文件
 /// 即使移动旧文件失败，也会继续复制新文件，确保程序可用
 #[tauri::command]
 pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (extract_dir, target_dir);
+        return Err(
+            "macOS 版本已禁用应用内覆盖更新（避免误下 Windows 包破坏 .app），请前往 GitHub 下载最新 .dmg 安装包。"
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
     info!("apply_full_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
 
@@ -360,6 +384,7 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
         }
     }
     Ok(())
+    }
 }
 
 fn installed_interface_version(content: &str) -> Option<String> {
@@ -601,6 +626,16 @@ pub fn fallback_update(
     target_dir: String,
     new_version: String,
 ) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (extract_dir, target_dir, new_version);
+        return Err(
+            "macOS 版本已禁用应用内覆盖更新，请前往 GitHub 下载最新 .dmg 安装包。".to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
     info!(
         "fallback_update called: extract_dir={}, target_dir={}, new_version={}",
         extract_dir, target_dir, new_version
@@ -647,4 +682,5 @@ pub fn fallback_update(
     info!("fallback_update success: {}", result_path);
 
     Ok(result_path)
+    }
 }

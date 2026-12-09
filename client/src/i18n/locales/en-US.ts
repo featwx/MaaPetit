@@ -210,7 +210,8 @@ export default {
       "busy": "Tasks are running. Stop them before applying the update.",
       "settings": "Open update settings",
       "updated": "Updated to {{version}}",
-      "gotIt": "Got it"
+      "gotIt": "Got it",
+      "macosDisabledHint": "In-app auto-update is disabled on macOS to avoid overwriting the .app bundle with Windows packages. Please download the latest .dmg from GitHub."
   },
   aggregator: {
     "tabTitle": "Community market",

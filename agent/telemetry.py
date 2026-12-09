@@ -27,8 +27,10 @@ from coastal_samples import (
     collect_environment_metadata,
 )
 
+from file_io import data_root
+
 ROOT = Path(__file__).resolve().parents[1]
-_TELEMETRY_QUOTA_FILE = ROOT / "config" / "telemetry_quota.json"
+_TELEMETRY_QUOTA_FILE = data_root(ROOT) / "config" / "telemetry_quota.json"
 _TELEMETRY_LOCK = threading.Lock()
 DAILY_EVENT_LIMIT = 24
 UPLOAD_TIMEOUT_SEC = 6.0

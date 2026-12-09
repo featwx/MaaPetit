@@ -129,7 +129,8 @@ class FailureEvidence:
             now = datetime.now().astimezone()
             label = re.sub(r"[^a-zA-Z0-9_-]", "_", stage)[:72]
             stem = now.strftime("%Y%m%d-%H%M%S-%f")+"-"+label+"-"+uuid4().hex[:8]
-            folder = ROOT / "debug/on_error"
+            from file_io import data_root
+            folder = data_root(ROOT) / "debug/on_error"
             folder.mkdir(parents=True, exist_ok=True)
             record = {"time": now.isoformat(timespec="milliseconds"), "stage": stage,
                       "reason": str(reason)[:1200], "details": brief(details or {}),
@@ -161,14 +162,16 @@ class FailureEvidence:
 
     def republish(self, references):
         """Carry an earlier stage's evidence into the failing task's attachment window."""
-        folder = (ROOT / "debug/on_error").resolve()
+        from file_io import data_root
+        debug_root = data_root(ROOT) / "debug"
+        folder = (debug_root / "on_error").resolve()
         for reference in references:
             try:
-                path = (ROOT / "debug" / reference["record"]).resolve()
+                path = (debug_root / reference["record"]).resolve()
                 if path.parent != folder or path.suffix != ".json":
                     continue
                 original = json.loads(path.read_text(encoding="utf-8"))
-                image = (ROOT / "debug" / original["image"]).resolve()
+                image = (debug_root / original["image"]).resolve()
                 if image.parent != folder or image.suffix != ".jpg":
                     continue
                 frame = cv2.imdecode(np.frombuffer(image.read_bytes(), dtype=np.uint8),

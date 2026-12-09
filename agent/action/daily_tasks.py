@@ -164,8 +164,9 @@ class InspectUIAction(CustomAction):
 
         saved_note = ""
         if save_snapshot:
+            from file_io import data_root
             now = datetime.now().astimezone()
-            folder = ROOT / "debug" / "calibration"
+            folder = data_root(ROOT) / "debug" / "calibration"
             stem = f"{now.strftime('%Y%m%d-%H%M%S')}-{tag}"
             img_path = save_image(folder / f"{stem}.png", frame, full_frame=True)
             json_path = folder / f"{stem}.json"

@@ -210,7 +210,8 @@ export default {
       "busy": "タスクを実行中です。停止してから更新してください。",
       "settings": "更新設定を開く",
       "updated": "{{version}} に更新しました",
-      "gotIt": "確認しました"
+      "gotIt": "確認しました",
+      "macosDisabledHint": "macOS 版では Windows パッケージによる .app の上書きを防ぐため、アプリ内自動更新を無効にしています。GitHub から最新の .dmg をダウンロードして更新してください。"
   },
   aggregator: {
     "tabTitle": "コミュニティ市場",

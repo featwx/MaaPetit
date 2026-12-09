@@ -4,6 +4,8 @@
   "interface.contact": "QQ User Groups: 1131051992 / 1139251633 · https://github.com/architect9331/MaaPetit/issues",
   "controller.petit_windows.label": "Petit Planet PC (Windows)",
   "controller.petit_windows.description": "Automatically attaches to the Petit Planet window and normalizes coordinates to 1280×720.",
+  "controller.petit_macos.label": "Petit Planet macOS (MacGacha)",
+  "controller.petit_macos.description": "Attaches to the Petit Planet window via ScreenCaptureKit, trims the macOS titlebar, and normalizes coordinates to 1280×720.",
   "resource.default.label": "Default Resource (Simplified Chinese)",
   "resource.default.description": "Default OCR models and image recognition templates",
   "group.routine.label": "Daily Claims",

@@ -1032,5 +1032,119 @@ print("RUNNER_TASK_OK")
         self.assertIn("RUNNER_TASK_OK", res.stdout)
 
 
+class TestStage2BAppBundleAndDataIsolation(unittest.TestCase):
+    def test_data_root_respects_maapetit_data_dir_override(self) -> None:
+        from file_io import data_root
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"MAAPETIT_DATA_DIR": td}, clear=False):
+                self.assertEqual(data_root(ROOT), Path(td).resolve())
+            with mock.patch.dict(os.environ, {"MAAPETIT_DATA_DIR": "   "}, clear=False):
+                self.assertEqual(data_root(ROOT), ROOT.resolve())
+
+    def test_agent_server_abc_guard_switches_restores_and_skips_exploration(self) -> None:
+        history: list[str] = []
+        state = {"cur": "com.tencent.inputmethod.wetype.pinyin"}
+
+        def _get_ime(*, tis=None):
+            return state["cur"]
+
+        def _set_ime(sid, *, tis=None):
+            state["cur"] = sid
+            history.append(sid)
+            return True
+
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(pm, "get_current_input_source_id", side_effect=_get_ime),
+            mock.patch.object(pm, "select_input_source", side_effect=_set_ime),
+            mock.patch.dict(
+                os.environ,
+                {"MAAPETIT_AGENT_INSTANCE_ID": "default", "MAAPETIT_DISABLE_ABC_GUARD": ""},
+                clear=False,
+            ),
+        ):
+            self.assertFalse(pm.is_abc_guard_active())
+            with pm.agent_server_abc_guard() as guard:
+                self.assertIsInstance(guard, pm.AbcInputSourceGuard)
+                self.assertTrue(pm.is_abc_guard_active())
+                self.assertEqual(state["cur"], pm.ABC_INPUT_SOURCE_ID)
+            self.assertFalse(pm.is_abc_guard_active())
+            self.assertEqual(state["cur"], "com.tencent.inputmethod.wetype.pinyin")
+            self.assertEqual(
+                history,
+                [pm.ABC_INPUT_SOURCE_ID, "com.tencent.inputmethod.wetype.pinyin"],
+            )
+
+            # Exception path still restores original IME
+            history.clear()
+            with self.assertRaises(RuntimeError):
+                with pm.agent_server_abc_guard():
+                    self.assertEqual(state["cur"], pm.ABC_INPUT_SOURCE_ID)
+                    raise RuntimeError("boom")
+            self.assertFalse(pm.is_abc_guard_active())
+            self.assertEqual(state["cur"], "com.tencent.inputmethod.wetype.pinyin")
+            self.assertEqual(
+                history,
+                [pm.ABC_INPUT_SOURCE_ID, "com.tencent.inputmethod.wetype.pinyin"],
+            )
+
+            # Resident exploration agent skips IME hijacking
+            history.clear()
+            with mock.patch.dict(
+                os.environ,
+                {"MAAPETIT_AGENT_INSTANCE_ID": "maapetit-exploration"},
+                clear=False,
+            ):
+                with pm.agent_server_abc_guard() as guard:
+                    self.assertIsNone(guard)
+                    self.assertFalse(pm.is_abc_guard_active())
+            self.assertEqual(history, [])
+
+            # Explicit opt-out env disables guard cleanly
+            with mock.patch.dict(
+                os.environ,
+                {"MAAPETIT_AGENT_INSTANCE_ID": "default", "MAAPETIT_DISABLE_ABC_GUARD": "1"},
+                clear=False,
+            ):
+                with pm.agent_server_abc_guard() as guard:
+                    self.assertIsNone(guard)
+            self.assertEqual(history, [])
+
+    def test_interface_and_macos_bundle_metadata_valid(self) -> None:
+        import json
+        import plistlib
+
+        iface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
+        self.assertIn("win", iface["agent_OS"])
+        self.assertIn("mac", iface["agent_OS"])
+        # Preserve petit_windows as controller[0] for upstream compatibility
+        self.assertEqual(iface["controller"][0]["name"], "petit_windows")
+        mac_ctrls = [c for c in iface["controller"] if c.get("name") == "petit_macos"]
+        self.assertEqual(len(mac_ctrls), 1)
+        mac_ctrl = mac_ctrls[0]
+        self.assertEqual(mac_ctrl["type"], "MacOS")
+        self.assertEqual(mac_ctrl["display_short_side"], 720)
+        self.assertEqual(mac_ctrl["macos"]["screencap"], "ScreenCaptureKit")
+        self.assertEqual(mac_ctrl["macos"]["input"], "GlobalEvent")
+        self.assertIn("petit_macos", iface["resource"][0]["controller"])
+
+        for locale_rel in ("resource/i18n/zh_cn.json", "resource/i18n/en_us.json"):
+            data = json.loads((ROOT / locale_rel).read_text(encoding="utf-8"))
+            self.assertIn("controller.petit_macos.label", data)
+            self.assertIn("controller.petit_macos.description", data)
+
+        plist = plistlib.loads((ROOT / "client/src-tauri/Info.plist").read_bytes())
+        self.assertTrue(plist.get("NSScreenCaptureUsageDescription"))
+        self.assertTrue(plist.get("NSAppleEventsUsageDescription"))
+        self.assertTrue(plist.get("NSHighResolutionCapable"))
+
+        macos_conf = json.loads(
+            (ROOT / "client/src-tauri/tauri.macos.conf.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(macos_conf["bundle"]["targets"], ["app"])
+        self.assertEqual(macos_conf["bundle"]["macOS"]["minimumSystemVersion"], "14.0")
+
+
 if __name__ == "__main__":
     unittest.main()

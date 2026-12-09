@@ -169,16 +169,22 @@ pub fn emit_config_changed(app: &AppHandle) {
 }
 
 /// 获取应用数据目录
-/// - macOS: ~/Library/Application Support/MXU/
+/// - macOS: ~/Library/Application Support/MaaPetit/（支持 MAAPETIT_DATA_DIR 覆盖）
 /// - Windows/Linux: exe 所在目录（保持便携式部署）
 pub fn get_app_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
+        if let Ok(override_dir) = std::env::var("MAAPETIT_DATA_DIR") {
+            let trimmed = override_dir.trim();
+            if !trimmed.is_empty() {
+                return Ok(PathBuf::from(trimmed));
+            }
+        }
         let home = std::env::var("HOME").map_err(|_| "无法获取 HOME 环境变量".to_string())?;
         let path = PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("MXU");
+            .join("MaaPetit");
         Ok(path)
     }
 
@@ -233,6 +239,9 @@ pub fn get_logs_dir() -> PathBuf {
 }
 
 /// 获取 exe 所在目录路径（内部使用）
+///
+/// macOS `.app` 包部署时，只读资源位于 `Contents/Resources/`，可执行文件位于 `Contents/MacOS/`，
+/// 因此自动返回 `Contents/Resources/`，确保 `interface.json` / `resource/` / `agent/` / `python/` / `maafw/` 统一解析。
 pub fn get_exe_directory() -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     {
@@ -245,6 +254,10 @@ pub fn get_exe_directory() -> Result<PathBuf, String> {
     #[cfg(not(debug_assertions))]
     {
         let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
+        #[cfg(target_os = "macos")]
+        if let Some(resources_dir) = crate::macos::resolve_macos_bundle_resources_dir(&exe_path) {
+            return Ok(resources_dir);
+        }
         exe_path
             .parent()
             .map(|p| p.to_path_buf())

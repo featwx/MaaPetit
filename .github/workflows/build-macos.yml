@@ -1,0 +1,347 @@
+name: Build macOS arm64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/macos-port
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAAFW_VERSION: '5.14.2'
+  PY_STANDALONE_TAG: '20261208'
+  PY_STANDALONE_ASSET: 'cpython-3.12.16+20261208-aarch64-apple-darwin-install_only.tar.gz'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+
+jobs:
+  build-macos-arm64:
+    name: Build MaaPetit.app & DMG (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Install pinned pnpm
+        id: pnpm
+        working-directory: client
+        run: |
+          version=$(node -p "const pm = require('./package.json').packageManager || ''; const m = pm.match(/^pnpm@(\d+\.\d+\.\d+)/); if (!m) process.exit(1); m[1]")
+          npm install --global --no-audit --no-fund --loglevel=error "pnpm@${version}"
+          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: macos-pnpm-store-${{ hashFiles('client/pnpm-lock.yaml') }}
+          restore-keys: |
+            macos-pnpm-store-
+
+      - name: Install frontend dependencies & build
+        working-directory: client
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Setup pinned Rust toolchain for aarch64-apple-darwin
+        run: |
+          rustup show
+          rustup target add aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+          prefix-key: v1-rust-macos-arm64
+          cache-on-failure: false
+
+      - name: Generate native macOS App icon (.icns) from resource/icon.png
+        run: |
+          set -euo pipefail
+          ICON_SRC="resource/icon.png"
+          ICONSET_DIR=".build/macos/MaaPetit.iconset"
+          rm -rf "$ICONSET_DIR"
+          mkdir -p "$ICONSET_DIR"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" "$ICON_SRC" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -z "$double" "$double" "$ICON_SRC" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET_DIR" -o "client/src-tauri/icons/icon.icns"
+          ls -lh "client/src-tauri/icons/icon.icns"
+
+      - name: Build MaaPetit.app with Tauri 2 (aarch64-apple-darwin)
+        working-directory: client
+        run: |
+          set -euo pipefail
+          pnpm tauri build \
+            --target aarch64-apple-darwin \
+            --bundles app \
+            --config '{"bundle":{"icon":["icons/icon.icns","icons/icon.png"]}}' \
+            -- --locked
+
+      - name: Cache macOS runtime downloads (MaaFramework + python-build-standalone)
+        uses: actions/cache@v4
+        with:
+          path: .build/macos-downloads
+          key: macos-runtime-v1-${{ env.MAAFW_VERSION }}-${{ env.PY_STANDALONE_TAG }}-${{ hashFiles('requirements-macos.txt') }}
+
+      - name: Download MaaFramework v5.14.2 macOS arm64 & python-build-standalone 3.12
+        run: |
+          set -euo pipefail
+          DL_DIR=".build/macos-downloads"
+          mkdir -p "$DL_DIR"
+
+          MAA_ZIP="$DL_DIR/MAA-macos-aarch64-v${MAAFW_VERSION}.zip"
+          if [ ! -f "$MAA_ZIP" ]; then
+            echo "Downloading MaaFramework v${MAAFW_VERSION} (macos-aarch64)..."
+            curl -fL --retry 3 --retry-delay 5 \
+              "https://github.com/MaaXYZ/MaaFramework/releases/download/v${MAAFW_VERSION}/MAA-macos-aarch64-v${MAAFW_VERSION}.zip" \
+              -o "$MAA_ZIP"
+          fi
+
+          PY_TAR="$DL_DIR/${PY_STANDALONE_ASSET}"
+          if [ ! -f "$PY_TAR" ]; then
+            echo "Downloading python-build-standalone ${PY_STANDALONE_ASSET}..."
+            PY_URL_ENCODED="${PY_STANDALONE_ASSET//+/%2B}"
+            curl -fL --retry 3 --retry-delay 5 \
+              "https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}/${PY_URL_ENCODED}" \
+              -o "$PY_TAR"
+          fi
+
+          ls -lh "$MAA_ZIP" "$PY_TAR"
+
+      - name: Assemble standalone MaaPetit.app/Contents/Resources
+        run: |
+          set -euo pipefail
+          APP_DIR="client/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/MaaPetit.app"
+          RES_DIR="$APP_DIR/Contents/Resources"
+          DL_DIR=".build/macos-downloads"
+
+          test -d "$APP_DIR"
+          mkdir -p "$RES_DIR/maafw"
+
+          # 1. Plaintext project assets (easy to inspect / hot-patch without rebuilding)
+          cp interface.json LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md README.md README.en.md "$RES_DIR/"
+          rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' agent/ "$RES_DIR/agent/"
+          rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' ai/ "$RES_DIR/ai/"
+          rsync -a --exclude '.DS_Store' resource/ "$RES_DIR/resource/"
+          rsync -a --exclude '.DS_Store' tasks/ "$RES_DIR/tasks/"
+          rsync -a --exclude '.DS_Store' options/ "$RES_DIR/options/"
+          rsync -a --exclude '.DS_Store' licenses/ "$RES_DIR/licenses/"
+
+          # 2. Extract MaaFramework v5.14.2 macOS arm64 dylibs into Contents/Resources/maafw/
+          MAA_UNPACK=".build/macos/maafw-unpack"
+          rm -rf "$MAA_UNPACK"
+          mkdir -p "$MAA_UNPACK"
+          unzip -q "$DL_DIR/MAA-macos-aarch64-v${MAAFW_VERSION}.zip" -d "$MAA_UNPACK"
+          find "$MAA_UNPACK" -maxdepth 3 -name "*.dylib" -exec cp -a {} "$RES_DIR/maafw/" \;
+          ls -lh "$RES_DIR/maafw/"
+
+          # 3. Unpack relocatable python-build-standalone CPython 3.12 into Contents/Resources/python/
+          rm -rf "$RES_DIR/python"
+          tar -xzf "$DL_DIR/${PY_STANDALONE_ASSET}" -C "$RES_DIR"
+          test -x "$RES_DIR/python/bin/python3"
+
+          # Install macOS runtime dependencies into bundled Python
+          PYTHONNOUSERSITE=1 "$RES_DIR/python/bin/python3" -m pip install \
+            --no-cache-dir \
+            --disable-pip-version-check \
+            -r requirements-macos.txt
+
+          # Strip non-essential caches/tests to keep DMG lean while preserving runtime libraries
+          find "$RES_DIR/python" -type d -name "__pycache__" -prune -exec rm -rf {} +
+          rm -rf "$RES_DIR/python/lib/python3.12/test" "$RES_DIR/python/lib/python3.12/idlelib" "$RES_DIR/python/lib/python3.12/tkinter"
+
+          # Ensure required MaaFramework dylibs are all present in maafw/ (supplement from wheel if needed)
+          WHEEL_MAA_BIN="$RES_DIR/python/lib/python3.12/site-packages/maa/bin"
+          if [ -d "$WHEEL_MAA_BIN" ]; then
+            for lib in "$WHEEL_MAA_BIN"/*.dylib; do
+              [ -e "$lib" ] || continue
+              base=$(basename "$lib")
+              if [ ! -e "$RES_DIR/maafw/$base" ]; then
+                cp -a "$lib" "$RES_DIR/maafw/$base"
+              fi
+            done
+          fi
+
+      - name: Fix dylib @rpath & ad-hoc codesign MaaPetit.app
+        run: |
+          set -euo pipefail
+          APP_DIR="client/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/MaaPetit.app"
+          RES_DIR="$APP_DIR/Contents/Resources"
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Contents/Info.plist")"
+          MAIN_BIN="$APP_DIR/Contents/MacOS/$EXEC_NAME"
+
+          chmod -R u+w "$RES_DIR/maafw" "$RES_DIR/python"
+
+          # Ensure main binary and all maafw dylibs can resolve sibling libraries via @rpath
+          install_name_tool -add_rpath "@executable_path/../Resources/maafw" "$MAIN_BIN" 2>/dev/null || true
+          for lib in "$RES_DIR/maafw/"*.dylib; do
+            [ -f "$lib" ] && [ ! -L "$lib" ] || continue
+            install_name_tool -add_rpath "@loader_path" "$lib" 2>/dev/null || true
+          done
+
+          # Verify Info.plist permission strings merged properly
+          plutil -lint "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSScreenCaptureUsageDescription" "$APP_DIR/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAppleEventsUsageDescription" "$APP_DIR/Contents/Info.plist"
+
+          # Ad-hoc sign bundled Mach-O dylibs/extensions/executables first, then deep-sign the full .app bundle
+          find "$RES_DIR/maafw" "$RES_DIR/python" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 | \
+            xargs -0 -n 1 codesign --force --sign -
+          for bin in "$RES_DIR/python/bin/"*; do
+            [ -f "$bin" ] && [ ! -L "$bin" ] || continue
+            if file -b "$bin" | grep -q "Mach-O"; then
+              codesign --force --sign - "$bin"
+            fi
+          done
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+      - name: Smoke test MaaPetit.app binary, dylibs, bundled Python & ONNX models
+        run: |
+          set -euo pipefail
+          APP_DIR="client/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/MaaPetit.app"
+          RES_DIR="$APP_DIR/Contents/Resources"
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Contents/Info.plist")"
+          MAIN_BIN="$APP_DIR/Contents/MacOS/$EXEC_NAME"
+
+          echo "=== 1. Check main binary architecture & linked libraries ($EXEC_NAME) ==="
+          test -x "$MAIN_BIN"
+          file "$MAIN_BIN"
+          otool -L "$MAIN_BIN"
+          if otool -L "$MAIN_BIN" | grep -E "(/opt/homebrew|/usr/local)"; then
+            echo "ERROR: Main binary links against non-system Homebrew/usr-local dylib!"
+            exit 1
+          fi
+
+          echo "=== 2. Check MaaFramework dylibs ==="
+          for req in libMaaFramework.dylib libMaaToolkit.dylib libMaaAgentClient.dylib libMaaAgentServer.dylib; do
+            test -e "$RES_DIR/maafw/$req"
+            echo "Found $req"
+          done
+          ls "$RES_DIR/maafw/"libonnxruntime*.dylib
+
+          echo "=== 3. Smoke-test bundled Python imports, MaaFramework load, Resource bundle & 3 ONNX models ==="
+          SMOKE_DATA_DIR="$(mktemp -d /tmp/maapetit-smoke-XXXXXX)"
+          trap 'rm -rf "$SMOKE_DATA_DIR"' EXIT
+
+          PYTHONNOUSERSITE=1 \
+          MAAFW_BINARY_PATH="$RES_DIR/maafw" \
+          MAAPETIT_DATA_DIR="$SMOKE_DATA_DIR" \
+          "$RES_DIR/python/bin/python3" - "$RES_DIR" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          res_dir = Path(sys.argv[1]).resolve()
+          sys.path.insert(0, str(res_dir))
+          sys.path.insert(0, str(res_dir / "agent"))
+
+          # 1. Core Python + macOS PyObjC + MaaFramework imports
+          import cv2
+          import numpy as np
+          import scipy
+          import Quartz
+          import AppKit
+          import Foundation
+          from maa.library import Library
+          from maa.resource import Resource
+          from maa.toolkit import Toolkit
+          from maa.controller import MacOSController
+
+          Library.open(res_dir / "maafw")
+          ver = Library.version()
+          print(f"MaaFramework version: {ver}")
+          assert "5.14.2" in str(ver), f"Unexpected MaaFramework version: {ver}"
+
+          # 2. Verify OCR + pipeline resource bundle loading
+          resource = Resource()
+          resource.use_cpu()
+          job = resource.post_bundle(res_dir / "resource").wait()
+          assert job.succeeded and resource.loaded, "MaaFramework resource loading failed"
+          print("Loaded resource bundle (OCR + pipelines) OK")
+
+          # 3. Agent macOS platform & writable data_root checks
+          import platform_macos
+          import ort_ctypes
+          from file_io import data_root
+
+          assert data_root(res_dir) == Path(os.environ["MAAPETIT_DATA_DIR"])
+          ort_lib = ort_ctypes.find_onnxruntime_dll()
+          print(f"Resolved ONNX Runtime dylib: {ort_lib}")
+          assert ort_lib is not None and ort_lib.is_file(), "libonnxruntime*.dylib not found"
+
+          # 4. Load all 3 ONNX models through native ort_ctypes
+          models = [
+              res_dir / "resource/model/fish/fish_det.onnx",
+              res_dir / "resource/model/coastal/coastal_seg.onnx",
+              res_dir / "resource/model/coastal/reticle_cls.onnx",
+          ]
+          for model_path in models:
+              assert model_path.is_file(), f"Missing ONNX model: {model_path}"
+              sess = ort_ctypes.create_ort_session(model_path.read_bytes())
+              assert sess is not None, f"Failed to create ORT session for {model_path.name}"
+              print(f"Loaded ONNX model OK: {model_path.name} (input={sess.input_name}, output={sess.output_name})")
+              sess.close()
+
+          print("ALL MACOS BUNDLE SMOKE CHECKS PASSED!")
+          PY
+
+          echo "=== 4. Smoke-test agent/main.py import in isolated AgentServer context ==="
+          PYTHONNOUSERSITE=1 \
+          MAAFW_BINARY_PATH="$RES_DIR/maafw" \
+          MAAPETIT_DATA_DIR="$SMOKE_DATA_DIR" \
+          "$RES_DIR/python/bin/python3" -c \
+            "import runpy, sys; sys.path.insert(0, '$RES_DIR'); runpy.run_path('$RES_DIR/agent/main.py', run_name='maapetit_import_check'); print('agent/main.py import OK')"
+
+      - name: Package MaaPetit-macos-arm64.dmg and MaaPetit-macos-arm64.app.zip
+        run: |
+          set -euo pipefail
+          APP_DIR="client/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/MaaPetit.app"
+          DMG_STAGE=".build/macos/dmg-stage"
+          OUT_DIR="artifacts"
+
+          rm -rf "$DMG_STAGE" "$OUT_DIR"
+          mkdir -p "$DMG_STAGE" "$OUT_DIR"
+
+          # Preserve symlinks and code signatures via ditto
+          ditto "$APP_DIR" "$DMG_STAGE/MaaPetit.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+
+          hdiutil create \
+            -volname "MaaPetit" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            "$OUT_DIR/MaaPetit-macos-arm64.dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$OUT_DIR/MaaPetit-macos-arm64.app.zip"
+          ls -lh "$OUT_DIR/"
+
+      - name: Upload macOS arm64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaaPetit-macos-arm64
+          path: |
+            artifacts/MaaPetit-macos-arm64.dmg
+            artifacts/MaaPetit-macos-arm64.app.zip
+          if-no-files-found: error
+          retention-days: 14

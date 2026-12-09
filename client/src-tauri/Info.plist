@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>MaaPetit 需要「屏幕录制」权限以通过 ScreenCaptureKit 捕获《星布谷地》游戏画面并进行图像与文字识别。</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>MaaPetit 需要自动化权限以将《星布谷地》窗口置前或通过 MacGacha 启动游戏。</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>

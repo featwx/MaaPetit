@@ -374,9 +374,24 @@ def task_session(context, task_id):
         session.context = context
     token = _ACTIVE.set(session)
     _RUNNING[tasker_key] = session
+    ime_guard = None
+    if sys.platform == "darwin" and threading.current_thread() is threading.main_thread():
+        try:
+            from platform_macos import AbcInputSourceGuard, is_abc_guard_active
+
+            if not is_abc_guard_active():
+                ime_guard = AbcInputSourceGuard()
+                ime_guard.__enter__()
+        except Exception:
+            ime_guard = None
     try:
         yield session
     finally:
+        if ime_guard is not None:
+            try:
+                ime_guard.restore()
+            except Exception:
+                pass
         try:
             for inputs in list(session.inputs):
                 inputs.release()

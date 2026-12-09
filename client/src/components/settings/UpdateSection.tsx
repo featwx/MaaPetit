@@ -67,6 +67,7 @@ export function UpdateSection() {
     installStatus,
     installError,
     installFallbackDir,
+    backendOS,
   } = useAppStore(
     useShallow((state) => ({
       projectInterface: state.projectInterface,
@@ -97,6 +98,7 @@ export function UpdateSection() {
       installStatus: state.installStatus,
       installError: state.installError,
       installFallbackDir: state.installFallbackDir,
+      backendOS: state.backendOS,
     })),
   );
 
@@ -494,6 +496,23 @@ export function UpdateSection() {
 
   if (!(projectInterface?.mirrorchyan_rid || projectInterface?.github)) {
     return null;
+  }
+
+  if (backendOS === 'macos') {
+    return (
+      <section id="section-update" className="space-y-4 scroll-mt-4">
+        <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
+          <Download className="w-4 h-4" />
+          {t('mirrorChyan.title')}
+        </h2>
+        <div className="bg-bg-secondary rounded-xl p-4 border border-border flex items-start gap-3">
+          <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+          <p className="text-xs text-text-secondary leading-relaxed">
+            {t('silentUpdate.macosDisabledHint')}
+          </p>
+        </div>
+      </section>
+    );
   }
 
   return (

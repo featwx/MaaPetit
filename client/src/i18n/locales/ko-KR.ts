@@ -210,7 +210,8 @@ export default {
       "busy": "작업이 실행 중입니다. 중지한 후 업데이트하세요.",
       "settings": "업데이트 설정 열기",
       "updated": "{{version}} 업데이트 완료",
-      "gotIt": "확인"
+      "gotIt": "확인",
+      "macosDisabledHint": "macOS에서는 Windows 패키지가 .app 번들을 덮어쓰는 것을 방지하기 위해 앱 내 자동 업데이트가 비활성화되어 있습니다. GitHub에서 최신 .dmg 파일을 다운로드해 주세요."
   },
   aggregator: {
     "tabTitle": "커뮤니티 마켓",

@@ -51,11 +51,16 @@ export function updateStatusTranslationKey(
   return 'silentUpdate.listening';
 }
 
+export function isMacOSAutoUpdateDisabled(): boolean {
+  return useAppStore.getState().backendOS === 'macos';
+}
+
 /** One transport/controller shared by startup, the title bar and settings. */
 export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.getState().updateInfo): Promise<void> {
   const state = useAppStore.getState();
   if (
     !isTauri()
+    || isMacOSAutoUpdateDisabled()
     || !info?.downloadUrl
     || state.downloadStatus === 'downloading'
     || state.downloadStatus === 'completed'
@@ -103,6 +108,12 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
 
 export async function checkForSilentUpdate(force = false): Promise<void> {
   const state = useAppStore.getState(), project = state.projectInterface;
+  if (isMacOSAutoUpdateDisabled()) {
+    if (force) {
+      toast.info(i18n.t('silentUpdate.macosDisabledHint'));
+    }
+    return;
+  }
   if (
     !isTauri()
     || import.meta.env.DEV
@@ -157,6 +168,10 @@ export function checkForUpdateNow(): Promise<void> {
 
 export async function applyUpdateAndRestart(): Promise<void> {
   const state = useAppStore.getState();
+  if (isMacOSAutoUpdateDisabled()) {
+    toast.info(i18n.t('silentUpdate.macosDisabledHint'));
+    return;
+  }
   if (
     applying
     || !isTauri()

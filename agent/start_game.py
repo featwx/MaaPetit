@@ -17,9 +17,11 @@ from threading import Timer
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from file_io import write_json
+from file_io import data_root, write_json
+
+DATA_ROOT = data_root(ROOT)
+REPORT = DATA_ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")+"-launch.json")
 
 PROGRAMS = ("PetitPlanet.exe",)
 GAME_CLASSES = ("UnityWndClass", "UnrealWindow")

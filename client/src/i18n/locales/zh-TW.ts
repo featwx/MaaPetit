@@ -210,7 +210,8 @@ export default {
       "busy": "任務正在執行，請先停止任務再點擊更新。",
       "settings": "開啟更新設定",
       "updated": "已更新至 {{version}}",
-      "gotIt": "知道了"
+      "gotIt": "知道了",
+      "macosDisabledHint": "macOS 版已停用應用程式內自動更新（避免誤載 Windows 安裝包覆蓋 .app），請前往 GitHub 下載最新 .dmg 安裝檔手動替換。"
   },
   aggregator: {
     "tabTitle": "聚合站",

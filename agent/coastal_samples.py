@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from diagnostics import diagnostic_image
+from file_io import data_root
 
 ROOT = Path(__file__).resolve().parents[1]
 DAILY_SAMPLE_LIMIT = 10
@@ -37,7 +38,7 @@ _MAX_META_BYTES = 2048
 _LOW_CONF_PRIORITY_MAX = 0.45
 
 _QUOTA_LOCK = threading.Lock()
-_QUOTA_FILE = ROOT / "config" / "coastal_sample_quota.json"
+_QUOTA_FILE = data_root(ROOT) / "config" / "coastal_sample_quota.json"
 
 _VALID_EVENTS = frozenset(
     {

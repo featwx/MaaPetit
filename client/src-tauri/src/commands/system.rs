@@ -651,6 +651,12 @@ pub async fn run_pretask(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: hide the helper console.
     }
+    super::maa_agent::apply_macos_python_env(
+        &mut cmd,
+        std::path::Path::new(&resolved_program),
+        cwd.as_deref().unwrap_or(""),
+        None,
+    );
 
     // 设置工作目录
     if let Some(ref dir) = cwd {

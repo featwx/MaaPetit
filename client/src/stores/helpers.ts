@@ -349,7 +349,16 @@ export const isControllerAllowed = (
   def: ScopeRestricted | null | undefined,
   controllerName: string | undefined,
   unset: UnsetScopePolicy,
-): boolean => isNameAllowed(def?.controller, controllerName, unset);
+): boolean => {
+  if (isNameAllowed(def?.controller, controllerName, unset)) {
+    return true;
+  }
+  // macOS 原生控制器兼容复用 Windows 桌面端任务与选项，避免大面积修改上游 tasks/*.json。
+  if (controllerName === 'petit_macos') {
+    return isNameAllowed(def?.controller, 'petit_windows', unset);
+  }
+  return false;
+};
 
 /** 检查定义是否允许当前资源 */
 export const isResourceAllowed = (

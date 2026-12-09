@@ -4,6 +4,8 @@
   "interface.contact": "QQ用户群：1131051992 / 1139251633 · https://github.com/architect9331/MaaPetit/issues",
   "controller.petit_windows.label": "星布谷地 PC 端（Windows）",
   "controller.petit_windows.description": "自动绑定《星布谷地》窗口并归一化为 1280×720 坐标。",
+  "controller.petit_macos.label": "星布谷地 macOS 端（MacGacha）",
+  "controller.petit_macos.description": "通过 ScreenCaptureKit 绑定《星布谷地》窗口，自动裁切 macOS 顶部标题栏并归一化为 1280×720 坐标。",
   "resource.default.label": "默认资源（简体中文）",
   "resource.default.description": "默认 OCR 与图像模板资源",
   "group.routine.label": "日常领取",

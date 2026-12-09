@@ -9,6 +9,21 @@ import tempfile
 import time
 
 
+def data_root(default_root: Path | None = None) -> Path:
+    """Return writable data root (``MAAPETIT_DATA_DIR`` when set, else project root).
+
+    On macOS ``.app`` bundles, read-only project assets live inside
+    ``Contents/Resources/`` while runtime writes (config, logs, debug) go to
+    ``~/Library/Application Support/MaaPetit/`` via ``MAAPETIT_DATA_DIR``.
+    """
+    override = os.environ.get("MAAPETIT_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if default_root is not None:
+        return Path(default_root)
+    return Path(__file__).resolve().parents[1]
+
+
 def read_json(path, default=None):
     """Read a UTF-8 JSON file, returning a fresh copy of default when absent or unreadable."""
     target = Path(path)

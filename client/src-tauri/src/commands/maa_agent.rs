@@ -319,6 +319,11 @@ fn classify_child_exec(child_exec: &str) -> ChildExecKind {
 /// 可执行路径会相对“父进程当前目录”而非子进程 `current_dir` 解析，因此必须在拼好
 /// 绝对路径后再交给 `Command`，否则会出现“系统找不到指定的路径 (os error 3)”。
 pub(crate) fn resolve_child_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(resolved) = crate::macos::resolve_macos_python_exec(child_exec, Path::new(cwd)) {
+        return resolved;
+    }
+
     match classify_child_exec(child_exec) {
         // 空字符串由上层提前校验；这里保守返回原值，避免误拼 cwd。
         ChildExecKind::Empty => PathBuf::from(child_exec),
@@ -329,6 +334,38 @@ pub(crate) fn resolve_child_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
             normalize_path(&joined.to_string_lossy())
         }
         ChildExecKind::AbsoluteOrPrefixedPath => normalize_path(child_exec),
+    }
+}
+
+/// 为 macOS Python 子进程（Agent 与 pretask）注入只读包/可写数据目录环境变量，
+/// 保证日志与配置统一写入 `~/Library/Application Support/MaaPetit/` 且隔离用户 site-packages。
+pub(crate) fn apply_macos_python_env(
+    cmd: &mut Command,
+    exec_path: &Path,
+    cwd: &str,
+    instance_id: Option<&str>,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(data_dir) = super::utils::get_app_data_dir() {
+            let _ = std::fs::create_dir_all(&data_dir);
+            cmd.env("MAAPETIT_DATA_DIR", &data_dir);
+        }
+        if let Ok(maafw_dir) = super::utils::get_maafw_dir() {
+            if maafw_dir.is_dir() {
+                cmd.env("MAAFW_BINARY_PATH", &maafw_dir);
+            }
+        }
+        if let Some(id) = instance_id {
+            cmd.env("MAAPETIT_AGENT_INSTANCE_ID", id);
+        }
+        if !cwd.is_empty() && crate::macos::is_bundled_python_exec(exec_path, Path::new(cwd)) {
+            cmd.env("PYTHONNOUSERSITE", "1");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (cmd, exec_path, cwd, instance_id);
     }
 }
 
@@ -481,6 +518,7 @@ fn probe_agent_runtime(exec_path: &Path, cwd: &str) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    apply_macos_python_env(&mut probe, exec_path, cwd, None);
 
     let mut child = probe
         .spawn()
@@ -724,6 +762,7 @@ async fn start_single_agent(
             .env("PYTHONUTF8", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        apply_macos_python_env(&mut cmd, &exec_path, &cwd, Some(&instance_id));
 
         if let Some(guard_channel) = crate::mouse_guard::ensure_server_channel() {
             cmd.env("MAAPETIT_MOUSE_GUARD_CHANNEL", guard_channel);
@@ -1416,9 +1455,31 @@ pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(
             }
 
             if !exited {
-                warn!("Agent process #{} did not exit in time, killing it...", i);
-                let _ = child.kill();
-                let _ = child.wait();
+                #[cfg(unix)]
+                {
+                    let pid = child.id() as libc::pid_t;
+                    if pid > 0 {
+                        unsafe {
+                            libc::kill(pid, libc::SIGTERM);
+                        }
+                        let term_start = std::time::Instant::now();
+                        let term_timeout = std::time::Duration::from_millis(800);
+                        while term_start.elapsed() < term_timeout {
+                            if matches!(child.try_wait(), Ok(Some(_))) {
+                                exited = true;
+                                break;
+                            }
+                            thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                    }
+                }
+                if !exited {
+                    warn!("Agent process #{} did not exit in time, killing it...", i);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                } else {
+                    info!("Background: Agent #{} child process exited after SIGTERM", i);
+                }
             } else {
                 info!("Background: Agent #{} child process exited", i);
             }

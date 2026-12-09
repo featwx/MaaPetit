@@ -1,4 +1,5 @@
 //! Verified file-level MaaPetit patches with mirrored backups and rollback.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -275,15 +276,27 @@ pub async fn apply_project_patch(
     target_dir: String,
     new_version: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let extract = std::fs::canonicalize(extract_dir).map_err(|e| e.to_string())?;
-        let target = std::fs::canonicalize(target_dir).map_err(|e| e.to_string())?;
-        apply(&extract, &target, &new_version)?;
-        if let Err(error) = super::update::sync_windows_uninstall_version(&target, &new_version) {
-            log::warn!("Unable to synchronize installer version: {error}");
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (extract_dir, target_dir, new_version);
+        return Err(
+            "macOS 版本已禁用 Windows 增量补丁更新，请前往 GitHub 下载最新 .dmg 安装包。"
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let extract = std::fs::canonicalize(extract_dir).map_err(|e| e.to_string())?;
+            let target = std::fs::canonicalize(target_dir).map_err(|e| e.to_string())?;
+            apply(&extract, &target, &new_version)?;
+            if let Err(error) = super::update::sync_windows_uninstall_version(&target, &new_version) {
+                log::warn!("Unable to synchronize installer version: {error}");
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }

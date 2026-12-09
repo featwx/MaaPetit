@@ -114,7 +114,7 @@ async function reconcile() {
   check();
   if (!Object.values(state.explorationSettings).some(Boolean)) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
   const pi = state.projectInterface;
-  const controller = pi?.controller.find((item) => item.type === 'Win32');
+  const controller = pi?.controller.find((item) => item.type === 'Win32' || item.type === 'MacOS');
   const resource = pi?.resource[0];
   if (!pi || !controller || !resource) throw new Error(i18n.t('residentAssist.error.missingEnv'));
   if (!state.maaInitialized) await maaService.init();

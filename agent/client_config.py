@@ -27,6 +27,11 @@ def node_action_params(context, name: str) -> dict:
 
 
 def mxu_config(root: Path) -> dict | None:
+    from file_io import data_root
+
+    candidate = data_root(root) / "config" / "mxu-MaaPetit.json"
+    if candidate.is_file():
+        return read_json(candidate)
     path = root / "config" / "mxu-MaaPetit.json"
     return read_json(path) if path.is_file() else None
 

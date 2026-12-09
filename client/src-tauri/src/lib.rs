@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod hdr;
+pub mod macos;
 pub mod mouse_guard;
 mod mxu_actions;
 pub mod screenshot_service;
@@ -404,6 +405,18 @@ pub fn run() {
             // 退出前统一清理 Agent 子进程、释放 Web 监听端口并收尾遥测
             if matches!(event, tauri::RunEvent::Exit) {
                 commands::system::cleanup_before_exit(app_handle);
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
             }
         });
 }

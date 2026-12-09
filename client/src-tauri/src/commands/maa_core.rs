@@ -267,23 +267,57 @@ fn ensure_macos_requirements(require_accessibility: bool) -> Result<(), String> 
 }
 
 fn create_macos_controller(
+    state: &MaaState,
     handle: u64,
     screencap_method: u64,
     input_method: u64,
-) -> Result<Controller, String> {
+) -> Result<crate::hdr::ManagedController, String> {
     #[cfg(target_os = "macos")]
     {
         let window_id = macos_window_id(handle)?;
         ensure_macos_requirements(input_method != 0)?;
-        catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
+        let inner = catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
             Controller::new_macos(window_id, screencap_method, input_method)
         })?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+        let (mut class_name, mut window_name) = state
+            .cached_win32_windows
+            .lock()
+            .ok()
+            .and_then(|list| {
+                list.iter()
+                    .find(|w| w.handle == handle)
+                    .map(|w| (w.class_name.clone(), w.window_name.clone()))
+            })
+            .unwrap_or_default();
+
+        let mut initial_titlebar_h = 0;
+        if let Some(meta) = crate::macos::window_probe::query_window(window_id) {
+            if class_name.is_empty() {
+                class_name = meta.owner_name;
+            }
+            if window_name.is_empty() {
+                window_name = meta.window_name;
+            }
+            initial_titlebar_h = crate::macos::compute_titlebar_height(meta.width, meta.height);
+        }
+
+        let proxy = crate::macos::MacOSControllerHandle::wrap(
+            inner,
+            window_id,
+            screencap_method,
+            input_method,
+            class_name,
+            window_name,
+            initial_titlebar_h,
+        )?;
+        Ok(crate::hdr::ManagedController::MacOSCustom(proxy))
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (handle, screencap_method, input_method);
+        let _ = (state, handle, screencap_method, input_method);
         Err("MACOS_UNSUPPORTED_PLATFORM".to_string())
     }
 }
@@ -1031,26 +1065,90 @@ async fn discover_desktop_windows(
             #[cfg(not(target_os = "macos"))]
             let windows = Toolkit::find_desktop_windows().map_err(|e| e.to_string())?;
 
+            #[cfg(target_os = "macos")]
+            let cg_windows = crate::macos::window_probe::query_all_windows();
+
             windows
                 .into_iter()
-                .map(|w| DesktopWindowCandidate {
-                    handle: w.hwnd as u64,
-                    class_name: w.class_name,
-                    window_name: w.window_name,
-                    visible: true,
-                    iconic: false,
-                    cloaked: false,
-                    client_width: 0,
-                    client_height: 0,
-                    window_rect: None,
-                    primary_monitor: None,
-                    from_enum_windows: false,
+                .filter_map(|w| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let wid = u32::try_from(w.hwnd as u64).ok();
+                        let meta = wid.and_then(|id| cg_windows.get(&id));
+                        let class_name = if !w.class_name.is_empty() {
+                            w.class_name
+                        } else {
+                            meta.map(|m| m.owner_name.clone()).unwrap_or_default()
+                        };
+                        let window_name = if !w.window_name.is_empty() {
+                            w.window_name
+                        } else {
+                            meta.map(|m| m.window_name.clone()).unwrap_or_default()
+                        };
+                        let (client_width, client_height, window_rect) = match meta {
+                            Some(m) => (
+                                m.width,
+                                m.height,
+                                Some([m.x, m.y, m.x.saturating_add(m.width), m.y.saturating_add(m.height)]),
+                            ),
+                            None => (0, 0, None),
+                        };
+                        if crate::macos::is_dummy_wine_window(
+                            &class_name,
+                            &window_name,
+                            client_width,
+                            client_height,
+                            meta.is_some(),
+                        ) {
+                            return None;
+                        }
+                        Some(DesktopWindowCandidate {
+                            handle: w.hwnd as u64,
+                            class_name,
+                            window_name,
+                            visible: true,
+                            iconic: false,
+                            cloaked: false,
+                            client_width,
+                            client_height,
+                            window_rect,
+                            primary_monitor: None,
+                            from_enum_windows: false,
+                        })
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        Some(DesktopWindowCandidate {
+                            handle: w.hwnd as u64,
+                            class_name: w.class_name,
+                            window_name: w.window_name,
+                            visible: true,
+                            iconic: false,
+                            cloaked: false,
+                            client_width: 0,
+                            client_height: 0,
+                            window_rect: None,
+                            primary_monitor: None,
+                            from_enum_windows: false,
+                        })
+                    }
                 })
                 .collect()
         };
 
-        let matched =
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut matched =
             select_matching_desktop_windows(&all_candidates, class_re.as_ref(), window_re.as_ref());
+
+        #[cfg(target_os = "macos")]
+        matched.sort_by_key(|(_, w)| {
+            std::cmp::Reverse(crate::macos::macos_window_priority(
+                &w.class_name,
+                &w.window_name,
+                w.client_width,
+                w.client_height,
+            ))
+        });
 
         let result_windows: Vec<Win32Window> = matched
             .iter()
@@ -1679,7 +1777,7 @@ pub async fn connect_controller_impl(
                 screencap_method,
                 input_method,
                 ..
-            } => create_macos_controller(*handle, *screencap_method, *input_method)?.into(),
+            } => create_macos_controller(&state_arc, *handle, *screencap_method, *input_method)?,
             ControllerConfig::WlRoots {
                 wlr_socket_path,
                 use_win32_vk_code,

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from file_io import read_json, write_json
+from file_io import data_root, read_json, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE_PATH = ROOT / "config" / "account_state.json"
+STATE_PATH = data_root(ROOT) / "config" / "account_state.json"
 
 
 def load_account_state() -> dict:

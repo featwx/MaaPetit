@@ -90,7 +90,7 @@ async function run(status: Status, label: string, entry: string, params: Record<
     const busy = `请等待当前任务结束后再${label}。`;
     if (fishingBusy() || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
     const pi = state.projectInterface;
-    const controller = pi?.controller.find((item) => item.type === 'Win32');
+    const controller = pi?.controller.find((item) => item.type === 'Win32' || item.type === 'MacOS');
     const resource = pi?.resource[0];
     if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
     if (await maaService.isWorkstationLocked()) throw new Error(`请解锁桌面后再${label}。`);

@@ -34,8 +34,12 @@ import agent.action.start_game
 import agent.recognition.ui_template
 
 
+from contextlib import nullcontext
+from file_io import data_root
+
+
 def main():
-    agent_log_dir = project_dir / "debug" / "agent"
+    agent_log_dir = data_root(project_dir) / "debug" / "agent"
     agent_log_dir.mkdir(parents=True, exist_ok=True)
     Tasker.set_log_dir(str(agent_log_dir))
     if len(sys.argv) < 2:
@@ -43,9 +47,19 @@ def main():
         print("socket_id is provided by AgentIdentifier.")
         sys.exit(1)
     socket_id = sys.argv[-1]
-    AgentServer.start_up(socket_id)
-    AgentServer.join()
-    AgentServer.shut_down()
+    if sys.platform == "darwin":
+        from platform_macos import agent_server_abc_guard
+
+        ime_guard = agent_server_abc_guard(on_signal=AgentServer.shut_down)
+    else:
+        ime_guard = nullcontext()
+
+    with ime_guard:
+        AgentServer.start_up(socket_id)
+        try:
+            AgentServer.join()
+        finally:
+            AgentServer.shut_down()
 
 
 if __name__ == "__main__":

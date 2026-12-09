@@ -33,7 +33,8 @@
   "auto_update_maafw": true,
   "icon": "resource/icon.png",
   "agent_OS": [
-    "win"
+    "win",
+    "mac"
   ],
   "controller": [
     {
@@ -55,6 +56,18 @@
         "mouse": "Seize",
         "keyboard": "Seize"
       }
+    },
+    {
+      "name": "petit_macos",
+      "label": "$controller.petit_macos.label",
+      "description": "$controller.petit_macos.description",
+      "type": "MacOS",
+      "display_short_side": 720,
+      "macos": {
+        "title_regex": "^\\s*(Petit\\s*Planet|星布谷地)\\s*$",
+        "screencap": "ScreenCaptureKit",
+        "input": "GlobalEvent"
+      }
     }
   ],
   "resource": [
@@ -66,7 +79,8 @@
         "./resource"
       ],
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_macos"
       ]
     }
   ],

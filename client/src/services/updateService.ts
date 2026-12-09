@@ -1122,6 +1122,10 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
 async function installUpdatePackage(options: InstallUpdateOptions): Promise<boolean> {
   const { zipPath, targetDir, newVersion, projectName, onProgress } = options;
 
+  if (getOS() === 'darwin' && !zipPath.toLowerCase().endsWith('.dmg')) {
+    throw new Error('macOS 版本已禁用应用内自动覆盖更新，请前往 GitHub 下载最新 .dmg 安装包。');
+  }
+
   log.info(`开始安装更新: ${zipPath} -> ${targetDir}`);
 
   await backupConfigBeforeUpdate(targetDir, projectName);

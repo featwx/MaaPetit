@@ -438,6 +438,16 @@ def select_input_source(source_id: str, *, tis: _CarbonTIS | None = None) -> boo
         return False
 
 
+_ABC_GUARD_STATE_LOCK = threading.Lock()
+_ABC_GUARD_DEPTH = 0
+
+
+def is_abc_guard_active() -> bool:
+    """Return True if an ``AbcInputSourceGuard`` is currently active in this process."""
+    with _ABC_GUARD_STATE_LOCK:
+        return _ABC_GUARD_DEPTH > 0
+
+
 class AbcInputSourceGuard:
     """Context manager that switches macOS IME to ABC and always restores the previous IME.
 
@@ -463,12 +473,24 @@ class AbcInputSourceGuard:
         self.active_id: str | None = None
         self.switched: bool = False
         self._restored: bool = False
+        self._entered_depth: bool = False
 
     def __enter__(self) -> "AbcInputSourceGuard":
+        global _ABC_GUARD_DEPTH
+        # Real macOS HIToolbox TIS APIs assert main-queue execution on modern macOS;
+        # skip silently when invoked on a background worker thread without an injected mock.
+        if self._tis is None and threading.current_thread() is not threading.main_thread():
+            _LOGGER.debug("跳过非主线程上的 Carbon TIS 输入法切换（由主线程守护接管）。")
+            return self
+
         self.previous_id = get_current_input_source_id(tis=self._tis)
         self.active_id = self.previous_id
         self.switched = False
         self._restored = False
+
+        with _ABC_GUARD_STATE_LOCK:
+            _ABC_GUARD_DEPTH += 1
+            self._entered_depth = True
 
         if self.previous_id in self._target_ids:
             return self
@@ -485,14 +507,22 @@ class AbcInputSourceGuard:
 
     def restore(self) -> bool:
         """Idempotently restore the user's original macOS input source."""
+        global _ABC_GUARD_DEPTH
         with self._lock:
             if self._restored:
                 return True
             self._restored = True
             prev = self.previous_id
             did_switch = self.switched
+            entered = self._entered_depth
+            self._entered_depth = False
+        if entered:
+            with _ABC_GUARD_STATE_LOCK:
+                _ABC_GUARD_DEPTH = max(0, _ABC_GUARD_DEPTH - 1)
         if not did_switch or not prev or prev == self.active_id:
             return True
+        if self._tis is None and threading.current_thread() is not threading.main_thread():
+            return False
         ok = select_input_source(prev, tis=self._tis)
         if ok:
             self.active_id = prev
@@ -503,6 +533,67 @@ class AbcInputSourceGuard:
             self.restore()
         except Exception:
             pass
+
+
+@contextmanager
+def agent_server_abc_guard(
+    *,
+    on_signal: Callable[[], Any] | None = None,
+    tis: _CarbonTIS | None = None,
+):
+    """Main-thread IME guard for ``agent/main.py`` when launched by ``MaaPetit.app``.
+
+    Switches to ``com.apple.keylayout.ABC`` before ``AgentServer.start_up()`` and
+    guarantees restoration on normal completion, exception, ``SIGINT``, or ``SIGTERM``.
+    Skips resident exploration assist (``maapetit-exploration``) so manual Chinese
+    typing is unaffected while resident assist idles in the background.
+    """
+    if sys.platform != "darwin" and tis is None:
+        yield None
+        return
+    if os.environ.get("MAAPETIT_DISABLE_ABC_GUARD", "").strip().lower() in ("1", "true", "yes"):
+        yield None
+        return
+    if os.environ.get("MAAPETIT_AGENT_INSTANCE_ID", "").strip() == "maapetit-exploration":
+        yield None
+        return
+
+    guard = AbcInputSourceGuard(tis=tis)
+    installed_signals: list[tuple[int, Any]] = []
+
+    with guard:
+        if threading.current_thread() is threading.main_thread():
+            def _handle_term(signum, frame):  # noqa: ARG001
+                try:
+                    guard.restore()
+                except Exception:
+                    pass
+                if on_signal is not None:
+                    try:
+                        on_signal()
+                    except Exception:
+                        pass
+                raise SystemExit(128 + int(signum))
+
+            for sig_name in ("SIGTERM", "SIGINT"):
+                sig = getattr(signal, sig_name, None)
+                if sig is None:
+                    continue
+                try:
+                    prev = signal.getsignal(sig)
+                    signal.signal(sig, _handle_term)
+                    installed_signals.append((sig, prev))
+                except (OSError, ValueError):
+                    pass
+        try:
+            yield guard
+        finally:
+            for sig, prev in installed_signals:
+                try:
+                    signal.signal(sig, prev)
+                except (OSError, ValueError):
+                    pass
+            guard.restore()
 
 
 # =============================================================================
@@ -1782,11 +1873,13 @@ def prepare_game_macos(
     from maa.tasker import Tasker
 
     from client_config import mxu_config
+    from file_io import data_root
     from game_view import DISPLAY_PROFILE_NODE, DisplayProfile
     from network_recovery import NETWORK_RECONNECT_NODE, network_reconnect_override_from_mxu_config
     from registration import local_registration
 
-    config = mxu_config(root) or {}
+    data_dir = data_root(root)
+    config = mxu_config(data_dir) or mxu_config(root) or {}
     option = (config.get("globalOptionValues") or {}).get("GameDisplayProfile") or {}
     profile = (
         DisplayProfile.FULLSCREEN
@@ -1795,7 +1888,9 @@ def prepare_game_macos(
     )
     reconnect_param = network_reconnect_override_from_mxu_config(config)
 
-    Tasker.set_log_dir(str(root / "logs" / "startup" / "framework"))
+    startup_log_dir = data_dir / "logs" / "startup" / "framework"
+    startup_log_dir.mkdir(parents=True, exist_ok=True)
+    Tasker.set_log_dir(str(startup_log_dir))
     Tasker.set_save_on_error(False)
 
     remaining = float(record.get("remaining_seconds", timeout))

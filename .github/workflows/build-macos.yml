@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub hosted macOS arm64 runner'
+        description: 'GitHub hosted macOS runner (macos-*-intel cross-compiles arm64 with zero ARM64 queue outage)'
         type: choice
-        default: macos-14
+        default: macos-15-intel
         options:
-          - macos-14
+          - macos-15-intel
+          - macos-26-intel
           - macos-15
           - macos-26
   push:
@@ -33,7 +34,7 @@ env:
 jobs:
   build-macos-arm64:
     name: Build MaaPetit.app & DMG (Apple Silicon)
-    runs-on: ${{ inputs.runner || 'macos-14' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -45,6 +46,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+
+      - name: Setup host Python 3.12 (for cross-arch wheel staging when running on Intel runner)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Install pinned pnpm
         id: pnpm
@@ -77,7 +83,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
-          prefix-key: v1-rust-macos-arm64
+          prefix-key: v1-rust-${{ runner.arch }}-to-arm64
           cache-on-failure: false
 
       - name: Generate native macOS App icon (.icns) from resource/icon.png
@@ -168,18 +174,39 @@ jobs:
           tar -xzf "$DL_DIR/${PY_STANDALONE_ASSET}" -C "$RES_DIR"
           test -x "$RES_DIR/python/bin/python3"
 
-          # Install macOS runtime dependencies into bundled Python
-          PYTHONNOUSERSITE=1 "$RES_DIR/python/bin/python3" -m pip install \
-            --no-cache-dir \
-            --disable-pip-version-check \
-            -r requirements-macos.txt
+          # Install macOS arm64 runtime dependencies into bundled Python
+          SITE_PACKAGES="$RES_DIR/python/lib/python3.12/site-packages"
+          if [ "$(uname -m)" = "arm64" ]; then
+            PYTHONNOUSERSITE=1 "$RES_DIR/python/bin/python3" -m pip install \
+              --no-cache-dir \
+              --disable-pip-version-check \
+              -r requirements-macos.txt
+          else
+            echo "Cross-building on $(uname -m): staging macOS arm64 wheels into $SITE_PACKAGES"
+            python3 -m pip install \
+              --no-cache-dir \
+              --disable-pip-version-check \
+              --upgrade \
+              --platform macosx_14_0_arm64 \
+              --platform macosx_13_0_arm64 \
+              --platform macosx_12_0_arm64 \
+              --platform macosx_11_0_arm64 \
+              --platform macosx_10_13_universal2 \
+              --platform macosx_10_9_universal2 \
+              --implementation cp \
+              --python-version 3.12 \
+              --only-binary=:all: \
+              --target "$SITE_PACKAGES" \
+              -r requirements-macos.txt
+            rm -rf "$SITE_PACKAGES/bin"
+          fi
 
           # Strip non-essential caches/tests to keep DMG lean while preserving runtime libraries
           find "$RES_DIR/python" -type d -name "__pycache__" -prune -exec rm -rf {} +
           rm -rf "$RES_DIR/python/lib/python3.12/test" "$RES_DIR/python/lib/python3.12/idlelib" "$RES_DIR/python/lib/python3.12/tkinter"
 
           # Ensure required MaaFramework dylibs are all present in maafw/ (supplement from wheel if needed)
-          WHEEL_MAA_BIN="$RES_DIR/python/lib/python3.12/site-packages/maa/bin"
+          WHEEL_MAA_BIN="$SITE_PACKAGES/maa/bin"
           if [ -d "$WHEEL_MAA_BIN" ]; then
             for lib in "$WHEEL_MAA_BIN"/*.dylib; do
               [ -e "$lib" ] || continue
@@ -235,20 +262,43 @@ jobs:
           echo "=== 1. Check main binary architecture & linked libraries ($EXEC_NAME) ==="
           test -x "$MAIN_BIN"
           file "$MAIN_BIN"
+          file "$MAIN_BIN" | grep -q "arm64"
           otool -L "$MAIN_BIN"
           if otool -L "$MAIN_BIN" | grep -E "(/opt/homebrew|/usr/local)"; then
             echo "ERROR: Main binary links against non-system Homebrew/usr-local dylib!"
             exit 1
           fi
 
-          echo "=== 2. Check MaaFramework dylibs ==="
+          echo "=== 2. Check MaaFramework dylibs, arm64 slices & ONNX models ==="
           for req in libMaaFramework.dylib libMaaToolkit.dylib libMaaAgentClient.dylib libMaaAgentServer.dylib; do
             test -e "$RES_DIR/maafw/$req"
-            echo "Found $req"
+            file -L "$RES_DIR/maafw/$req" | grep -q "arm64"
+            echo "Found arm64 $req"
           done
           ls "$RES_DIR/maafw/"libonnxruntime*.dylib
+          for model in resource/model/fish/fish_det.onnx resource/model/coastal/coastal_seg.onnx resource/model/coastal/reticle_cls.onnx; do
+            test -f "$RES_DIR/$model"
+            echo "Found $model"
+          done
 
-          echo "=== 3. Smoke-test bundled Python imports, MaaFramework load, Resource bundle & 3 ONNX models ==="
+          echo "=== 3. Check bundled arm64 Python & staged site-packages ==="
+          SITE_PACKAGES="$RES_DIR/python/lib/python3.12/site-packages"
+          file -L "$RES_DIR/python/bin/python3" | grep -q "arm64"
+          for pkg in cv2 numpy scipy maa Quartz AppKit strenum; do
+            test -d "$SITE_PACKAGES/$pkg"
+            echo "Found site-packages/$pkg"
+          done
+          for so_sample in $(find "$SITE_PACKAGES/cv2" "$SITE_PACKAGES/numpy" "$SITE_PACKAGES/scipy" "$SITE_PACKAGES/objc" -name "*.so" | head -n 6); do
+            file "$so_sample" | grep -q "arm64"
+          done
+          echo "Verified arm64 Mach-O slices in native Python extensions."
+
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "Host is $(uname -m) (cross-build mode): skipping live arm64 Python execution smoke test."
+            exit 0
+          fi
+
+          echo "=== 4. Live smoke-test bundled Python imports, MaaFramework load, Resource bundle & 3 ONNX models ==="
           SMOKE_DATA_DIR="$(mktemp -d /tmp/maapetit-smoke-XXXXXX)"
           trap 'rm -rf "$SMOKE_DATA_DIR"' EXIT
 
@@ -314,7 +364,7 @@ jobs:
           print("ALL MACOS BUNDLE SMOKE CHECKS PASSED!")
           PY
 
-          echo "=== 4. Smoke-test agent/main.py import in isolated AgentServer context ==="
+          echo "=== 5. Smoke-test agent/main.py import in isolated AgentServer context ==="
           PYTHONNOUSERSITE=1 \
           MAAFW_BINARY_PATH="$RES_DIR/maafw" \
           MAAPETIT_DATA_DIR="$SMOKE_DATA_DIR" \

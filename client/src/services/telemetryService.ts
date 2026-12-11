@@ -20,6 +20,8 @@ import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 
 const log = loggers.telemetry;
+const TELEMETRY_TOGGLE_DEBOUNCE_MS = 250;
+let toggleTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * 构建 / 调试版本是否禁用遥测（用户开关也不可开启）。
@@ -197,13 +199,21 @@ export async function initTelemetry(config: TelemetryInitConfig): Promise<void> 
 
 /**
  * 运行时切换遥测开关（用户在设置里打开 / 关闭时调用）。
- * 关闭时后端会停止发送；开启时若尚未初始化则由后端按已缓存配置重新初始化。
+ * 界面立即更新，短时间内的操作只将最后一组开关状态发给后端。
  */
-export async function setTelemetryEnabled(
+export function setTelemetryEnabled(enabled: boolean, routeTelemetryEnabled?: boolean): void {
+  if (!isTauri()) return;
+  clearTimeout(toggleTimer);
+  toggleTimer = setTimeout(() => {
+    toggleTimer = undefined;
+    void invokeTelemetryToggle(enabled, routeTelemetryEnabled);
+  }, TELEMETRY_TOGGLE_DEBOUNCE_MS);
+}
+
+async function invokeTelemetryToggle(
   enabled: boolean,
   routeTelemetryEnabled?: boolean,
 ): Promise<void> {
-  if (!isTauri()) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('telemetry_set_enabled', { enabled, routeTelemetryEnabled });

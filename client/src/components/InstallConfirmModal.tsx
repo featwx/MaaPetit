@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { CheckCircle, X } from 'lucide-react';
+import { CheckCircle, Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import { clearUpdateCompleteInfo, setLastSeenAppVersion } from '@/services/updateService';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
 import { ModalPortal, useModalFocusTrap } from './ui/Modal';
 
-/** Compatibility export: only displays notes after an upgrade, never installs. */
+/** Shows non-dismissible installing overlay during auto-update and release notes after restart. */
 export function InstallConfirmModal() {
   const { t } = useTranslation();
   const info = useAppStore(state => state.justUpdatedInfo);
   const open = useAppStore(state => state.showInstallConfirmModal);
+  const installStatus = useAppStore(state => state.installStatus);
+  const updateInfo = useAppStore(state => state.updateInfo);
   const ref = useRef<HTMLDivElement>(null);
 
   const close = useCallback(() => {
@@ -27,6 +29,32 @@ export function InstallConfirmModal() {
       setLastSeenAppVersion(info.newVersion);
     }
   }, [info, open]);
+
+  if (installStatus === 'installing' && updateInfo) {
+    return (
+      <ModalPortal>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="update-installing-title"
+            data-testid="update-installing"
+            className="mxu-overlay-surface w-full max-w-md rounded-xl border border-border bg-bg-secondary text-text-primary shadow-2xl p-6 flex flex-col items-center gap-4 text-center"
+          >
+            <Loader2 className="w-10 h-10 text-accent animate-spin" aria-hidden="true" />
+            <div className="space-y-1.5">
+              <h2 id="update-installing-title" className="text-base font-semibold">
+                {t('silentUpdate.applying')}
+              </h2>
+              <p className="text-xs font-mono text-accent font-medium">
+                {updateInfo.versionName}
+              </p>
+            </div>
+          </div>
+        </div>
+      </ModalPortal>
+    );
+  }
 
   if (!info || !open) return null;
 

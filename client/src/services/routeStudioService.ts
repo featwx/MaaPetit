@@ -3,7 +3,11 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
+import {
+  connectPreferredController,
+  requiresUnlockedWorkstation,
+  resolvePreferredController,
+} from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -90,10 +94,19 @@ async function run(status: Status, label: string, entry: string, params: Record<
     const busy = `请等待当前任务结束后再${label}。`;
     if (fishingBusy() || dailyWindowReserved() || state.instances.some((instance) => instance.isRunning)) throw new Error(busy);
     const pi = state.projectInterface;
-    const controller = pi?.controller.find((item) => item.type === 'Win32' || item.type === 'MacOS');
+    const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
+    const preferredName = state.activeInstanceId
+      ? state.selectedController[state.activeInstanceId]
+      : undefined;
+    const controller = resolvePreferredController(
+      pi?.controller ?? [],
+      preferredName || activeInstance?.controllerName,
+    );
     const resource = pi?.resource[0];
     if (!pi || !controller || !resource) throw new Error('请先加载项目资源。');
-    if (await maaService.isWorkstationLocked()) throw new Error(`请解锁桌面后再${label}。`);
+    if (requiresUnlockedWorkstation(controller.type) && await maaService.isWorkstationLocked()) {
+      throw new Error(`请解锁桌面后再${label}。`);
+    }
     check();
     release = await reserveDailyWindow();
     check();
@@ -105,16 +118,13 @@ async function run(status: Status, label: string, entry: string, params: Record<
     check();
     await maaService.createInstance(INSTANCE_ID);
     created = true;
-    const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
-    const windows = await maaService.findWin32Windows(classRegex, titleRegex);
-    if (!windows[0]) throw new Error('请先打开游戏。');
-    const config = buildDesktopWindowControllerConfig(controller, windows[0].handle, {
+    const connection = await connectPreferredController(controller, activeInstance?.savedDevice, {
       mode: state.hdrCaptureMode,
       brightness: state.hdrBrightness,
     });
-    if (!config) throw new Error('游戏窗口控制器配置无效。');
-    const ctrlId = await maaService.connectController(INSTANCE_ID, config);
-    state.registerCtrlIdName(INSTANCE_ID, ctrlId, windows[0].window_name || windows[0].class_name, 'window');
+    if (!connection) throw new Error('请先打开游戏。');
+    const ctrlId = await maaService.connectController(INSTANCE_ID, connection.config);
+    state.registerCtrlIdName(INSTANCE_ID, ctrlId, connection.deviceName, connection.targetType);
     if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
     check();
     const resources = await maaService.loadResource(INSTANCE_ID, computeResourcePaths(resource, controller, state.basePath));

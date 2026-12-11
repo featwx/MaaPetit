@@ -198,16 +198,16 @@ export default {
       "redownload": "アップデートを再ダウンロード",
       "retryInstall": "インストールを再試行",
       "recheck": "再確認",
-      "autoUpdate": "バックグラウンド自動更新",
-      "autoUpdateHint": "静かに確認・ダウンロードします。上部の矢印で適用して再起動します。",
+      "autoUpdate": "自動アップデート（常時有効）",
+      "autoUpdateHint": "更新を自動で検出・ダウンロードし、待機時に自動インストールして再起動します。下の「安定版 / ベータ版」チャンネルで更新頻度と安定性を切り替えられます。",
       "interval": "確認間隔",
       "minutes": "{{count}} 分",
-      "listening": "次の更新確認を待機中",
+      "listening": "選択中のチャンネルで自動更新が有効です",
       "downloading": "{{version}} をバックグラウンドでダウンロード中（{{percent}}%）",
-      "ready": "{{version}} の準備完了。クリックして更新・再起動",
-      "applying": "更新を適用して再起動中…",
+      "ready": "{{version}} の準備完了。タスク終了後に自動で適用して再起動します",
+      "applying": "更新を自動適用して再起動中…",
       "failed": "更新に失敗しました。再試行または設定を確認してください。",
-      "busy": "タスクを実行中です。停止してから更新してください。",
+      "busy": "タスクを実行中です。完了後に自動で更新・再起動します。",
       "settings": "更新設定を開く",
       "updated": "{{version}} に更新しました",
       "gotIt": "確認しました",
@@ -778,6 +778,7 @@ export default {
     portal: 'Portal',
     uinputWidth: '幅 (px)',
     uinputHeight: '高さ (px)',
+    uinputSizeRequired: 'UInput には画面の幅と高さ（ピクセル、例: 1920 × 1080）が必要です。',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS ウィンドウ',
     macosPermissionsRequired:
@@ -852,7 +853,7 @@ export default {
     collapse: '上部パネルを折りたたむ',
     scrollToLogs: 'ログを表示',
     freeOpenSourceNotice:
-      '【無料オープンソース宣言】MaaPetit は完全無料のオープンソースソフトであり、公式による販売は一切行っていません。有料で購入された場合は直ちに返金申請・通報を行ってください。公式リポジトリ：https://github.com/architect9331/MaaPetit · 公式 QQ グループ：1131051992 / 1139251633',
+      '【無料オープンソース宣言】MaaPetit は完全無料のオープンソースソフトであり、公式による販売は一切行っていません。有料で購入された場合は直ちに返金申請・通報を行ってください。公式リポジトリ：https://github.com/architect9331/MaaPetit · 公式 QQ グループ：1131051992 / 1139251633 / 1129074063',
     // ログメッセージ
     messages: {
       // 接続メッセージ
@@ -927,7 +928,7 @@ export default {
     freeNoticeTitle: '無料オープンソース・転売防止のお知らせ',
     freeNoticeBody:
       'MaaPetit は完全無料のオープンソースツールです。公式がフリマアプリや通販サイト等で有償販売したり、有料ライセンスキーを発行したりすることは一切ありません。有料で購入された場合は、直ちに返金申請および出品者の通報を行ってください。',
-    freeNoticeChannels: '公式 QQ グループ：1131051992 / 1139251633 · 公式リポジトリ：',
+    freeNoticeChannels: '公式 QQ グループ：1131051992 / 1139251633 / 1129074063 · 公式リポジトリ：',
     freeNoticeMirrorNote:
       '※ MirrorChyan は任意のサードパーティ高速ダウンロードミラーであり、ソフト本体は 100% 無料です。',
   },
@@ -1503,6 +1504,11 @@ export default {
         shortLabel: 'ジャンプ',
         hint: '右側に黄色のジャンプ表示が出ると自動で Space を押して障害物を越えます',
       },
+      AssistAutoSprint: {
+        label: '自動ダッシュ',
+        shortLabel: 'ダッシュ',
+        hint: 'ゲームが前面にあり、移動中に右下の走行アイコンを確認して Shift でダッシュ',
+      },
       AssistAutoCatch: {
         label: '自動潮干狩り',
         shortLabel: '潮干狩り',
@@ -1568,7 +1574,7 @@ export default {
     freeNoticeBody:
       'MaaPetit は完全無料のオープンソースツールです。公式がフリマアプリや通販サイト等で有償販売したり、有料ライセンスキーを発行したりすることは一切ありません。有料で購入された場合は、直ちに返金申請および出品者の通報を行ってください。',
     freeNoticeChannels:
-      '公式リポジトリ：https://github.com/architect9331/MaaPetit · 公式 QQ グループ：1131051992 / 1139251633',
+      '公式リポジトリ：https://github.com/architect9331/MaaPetit · 公式 QQ グループ：1131051992 / 1139251633 / 1129074063',
     freeNoticeMirrorNote:
       '※ MirrorChyan は任意のサードパーティ高速ダウンロードミラーであり、ソフト本体は 100% 無料です。',
     disclaimerBody: 'MaaPetit はゲーム開発元とは無関係の非公式オープンソースツールです。スクリーンショットと疑似入力のみを用いてプチプラネットを操作し、ゲームファイルの改変やメモリ読み書きは一切行いませんが、サードパーティツールの利用はゲーム規約に抵触する可能性があります。',

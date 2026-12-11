@@ -79,7 +79,7 @@ class CloseGameAction(CustomAction):
             )
 
         if os.name != "nt":
-            runtime.log("关闭游戏仅支持 Windows 端。")
+            runtime.log("Linux 端无法枚举游戏进程，关闭游戏仅支持 Windows；请手动退出游戏。")
             return False
 
         try:

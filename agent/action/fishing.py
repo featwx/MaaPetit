@@ -259,6 +259,7 @@ class FishingAction(CustomAction):
         )
         max_loop_guards = max_casts * 2 + 8
         loop_steps = 0
+        post_eat_hunger_grace_until = -1e9
 
         def _summary(ending: str) -> str:
             reason_tag = "" if ending == "已停止" else format_stop_reason_tag(stop_reason)
@@ -355,7 +356,7 @@ class FishingAction(CustomAction):
                             pre_frame = runtime.capture()
 
                 # Pre-cast zero-hunger check via FoodVision: auto-eat if configured, else stop safely.
-                if food_vision.ready:
+                if food_vision.ready and task_time.monotonic() >= post_eat_hunger_grace_until:
                     food_st = food_vision.inspect(pre_frame)
                     if food_st.hud_visible and food_st.hunger_zero:
                         if not auto_eat:
@@ -378,6 +379,7 @@ class FishingAction(CustomAction):
                             if after_eat is not None:
                                 pre_frame = after_eat
                             if ate_ok:
+                                post_eat_hunger_grace_until = task_time.monotonic() + 5.0
                                 if eaten_now > 0:
                                     eats += eaten_now
                                     runtime.log(f"检测到饥饿值为 0，已自动按 Z 吃食物（累计 {eats} 次）。", detail=True)
@@ -680,12 +682,13 @@ class FishingAction(CustomAction):
                             occluded_hud_streak = 0
                         if friend_hit or rod_occluded:
                             cleared, after_pop = dismiss_fishing_blocking_popup(runtime, frame)
+                            occluded_hud_streak = 0
                             if cleared:
                                 tab_return_streak = 0
-                                occluded_hud_streak = 0
                                 if after_pop is not None:
                                     frame = after_pop
                                 continue
+                            last_popup_check_at = now_b + 3.8
 
                     # If Tab stays visible after cast settled, line was retracted/cancelled.
                     if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:

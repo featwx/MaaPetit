@@ -697,7 +697,9 @@ def format_harvest_summary(
 # tolerance for ~21-25 px bordered-window titlebar/DPI capture offsets).
 BITE_SEARCH_ROI = (80, 40, 1120, 620)
 TOOL_TAB_ROI = (1160, 535, 110, 95)
-ROD_ACTION_ROI = (1104, 598, 90, 114)
+# Covers both bordered windowed (x~1127..1176) and fullscreen 16:9 (x~1157..1200) idle rod
+# positions without reaching the jump icon (x>=1218) or the shifted active cast rod (x~1203..1246).
+ROD_ACTION_ROI = (1104, 598, 108, 114)
 # While aiming (holding LMB) or with the line cast in water, jump & Tab hide and
 # the same white fishing-rod action silhouette shifts +70 px to the right (x: 1133 -> 1203).
 ROD_ACTION_ACTIVE_ROI = (1176, 598, 90, 114)
@@ -716,7 +718,9 @@ ASSIST_DIM_ROD_BITE_SQ_THRESHOLD = 0.92
 TOOL_TAB_CC_THRESHOLD = 0.75
 TOOL_TAB_SQ_THRESHOLD = 0.75
 ROD_ACTION_CC_THRESHOLD = 0.62
-FULLSCREEN_ROD_SCALES = (1.0, 0.95, 0.90, 0.85)
+ROD_ACTION_SCALES = (1.0, 0.95, 0.90, 0.85)
+FULLSCREEN_ROD_SCALES = ROD_ACTION_SCALES
+WHEEL_ROD_SCALES = (1.05, 1.0, 0.95, 0.90, 0.85)
 DIM_ROD_MIN_BRIGHTNESS = 170
 DIM_ROD_CC_THRESHOLD = 0.80
 WHEEL_ROD_CC_THRESHOLD = 0.62
@@ -729,7 +733,10 @@ VK_TAB = 0x09
 # during red always beats releasing by 0.25-1.30 m/s).
 INITIAL_LIFT_HOLD_S = 1.10
 RED_HOLD_S = 0.16
-RED_RELEASE_S = 0.045
+# Local macOS 30-FPS low-load tuning (2026-12-10): widen flush release 0.045 -> 0.075s
+# so 30 FPS (33.3ms/frame) + Wine/Quartz input jitter still guarantees >=1-2 clean
+# non-input render frames to reset the 0.80s red-line snap timer.
+RED_RELEASE_S = 0.075
 RED_CLEAR_CONFIRM_FRAMES = 1
 # Backward-compatible aliases (old pulsed-tap naming).
 RED_TAP_PULSE_S = RED_HOLD_S
@@ -906,6 +913,7 @@ class FishingVision:
         self._tool_tab: np.ndarray | None = None
         self._rod_action_templates: list[np.ndarray] = []
         self._wheel_rod_mask: np.ndarray | None = None
+        self._wheel_rod_templates: list[np.ndarray] = []
         self._load_templates()
 
     def _load_bgr(self, filename: str) -> np.ndarray | None:
@@ -948,13 +956,25 @@ class FishingVision:
         self._tool_tab = self._load_bgr("tool_tab.png")
         rod_action = self._load_gray("rod_action_icon.png")
         if rod_action is not None:
-            scales = FULLSCREEN_ROD_SCALES if self._fullscreen else (1.0,)
             self._rod_action_templates = [
                 rod_action if scale == 1.0 else
                 cv2.resize(rod_action, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                for scale in scales
+                for scale in ROD_ACTION_SCALES
             ]
-        self._wheel_rod_mask = self._load_gray("wheel_rod_icon.png")
+        wheel_rod = self._load_gray("wheel_rod_icon.png")
+        self._wheel_rod_mask = wheel_rod
+        if wheel_rod is not None:
+            self._wheel_rod_templates = [
+                wheel_rod if scale == 1.0 else
+                cv2.resize(
+                    wheel_rod,
+                    None,
+                    fx=scale,
+                    fy=scale,
+                    interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC,
+                )
+                for scale in WHEEL_ROD_SCALES
+            ]
 
     @property
     def bite_ready(self) -> bool:
@@ -1233,12 +1253,17 @@ class FishingVision:
 
     def find_wheel_rod_slot(self, frame: np.ndarray) -> tuple[int, int] | None:
         """Locate the fishing rod icon inside an open Tab radial tool wheel (1280x720)."""
-        if self._wheel_rod_mask is None:
-            return None
+        templates = self._wheel_rod_templates
+        if not templates:
+            if self._wheel_rod_mask is None:
+                return None
+            templates = [self._wheel_rod_mask]
         rx, ry, rw, rh = WHEEL_SEARCH_ROI
         crop = frame[ry : ry + rh, rx : rx + rw]
-        th, tw = self._wheel_rod_mask.shape[:2]
-        if crop.shape[0] < th or crop.shape[1] < tw:
+        if not crop.size:
+            return None
+        ch, cw = crop.shape[:2]
+        if not any(ch >= tpl.shape[0] and cw >= tpl.shape[1] for tpl in templates):
             return None
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         bright_bg = (hsv[:, :, 2] >= 170).astype(np.uint8) * 255
@@ -1246,11 +1271,21 @@ class FishingVision:
         glyph_mask = ((hsv[:, :, 2] < 135) & (bright_dil > 0)).astype(np.uint8) * 255
         if int(np.count_nonzero(glyph_mask)) < 120:
             return None
-        res = cv2.matchTemplate(glyph_mask, self._wheel_rod_mask, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        if float(max_val) < WHEEL_ROD_CC_THRESHOLD:
+        best_val = -1.0
+        best_center: tuple[int, int] | None = None
+        for tpl in templates:
+            th, tw = tpl.shape[:2]
+            if ch < th or cw < tw:
+                continue
+            res = cv2.matchTemplate(glyph_mask, tpl, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            score = float(max_val)
+            if score > best_val:
+                best_val = score
+                best_center = (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2)
+        if best_center is None or best_val < WHEEL_ROD_CC_THRESHOLD:
             return None
-        return (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2)
+        return best_center
 
     @staticmethod
     def is_wheel_slot_highlighted(frame: np.ndarray, slot_xy: tuple[int, int]) -> bool:
@@ -1309,8 +1344,25 @@ class FishingVision:
         mask_warm_vivid = cv2.inRange(hsv, np.array([3, 185, 180], dtype=np.uint8), np.array([8, 255, 255], dtype=np.uint8))
         mask_high_aa = cv2.inRange(hsv, np.array([170, 75, 165], dtype=np.uint8), np.array([179, 255, 255], dtype=np.uint8))
         mask_pure_aa = cv2.inRange(hsv, np.array([0, 95, 180], dtype=np.uint8), np.array([2, 255, 255], dtype=np.uint8))
-        red_mask = cv2.bitwise_or(cv2.bitwise_or(mask_high_vivid, mask_pure_vivid), mask_warm_vivid)
-        red_mask = cv2.bitwise_or(red_mask, cv2.bitwise_or(mask_high_aa, mask_pure_aa))
+        raw_red_mask = cv2.bitwise_or(cv2.bitwise_or(mask_high_vivid, mask_pure_vivid), mask_warm_vivid)
+        raw_red_mask = cv2.bitwise_or(raw_red_mask, cv2.bitwise_or(mask_high_aa, mask_pure_aa))
+
+        if int(cv2.countNonZero(raw_red_mask)) < 60:
+            return None
+
+        # Continuous redness map R - max(G, B): a glowing 1D fishing line forms a sharp two-sided
+        # ridge above BOTH perpendicular flanks, whereas large solid pink/red surfaces (sunset pink
+        # beach, dusk reflections, red outfits) and smooth sand gradients have near-zero local
+        # top-hat contrast. Filtering solid 2D blobs before HoughLinesP prevents hundreds of long
+        # interior chords on sunset pink sand from starving the real fishing line out of candidates.
+        b_ch = roi[:, :, 0].astype(np.int16)
+        g_ch = roi[:, :, 1].astype(np.int16)
+        r_ch = roi[:, :, 2].astype(np.int16)
+        redness = r_ch - np.maximum(g_ch, b_ch)
+        redness_u8 = np.clip(redness + 128, 0, 255).astype(np.uint8)
+        tophat_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        red_tophat = cv2.morphologyEx(redness_u8, cv2.MORPH_TOPHAT, tophat_kernel)
+        red_mask = cv2.bitwise_and(raw_red_mask, (red_tophat >= 28).astype(np.uint8) * 255)
 
         if int(cv2.countNonZero(red_mask)) < 60:
             return None
@@ -1337,20 +1389,12 @@ class FishingVision:
             reverse=True,
         )
         ignored = tuple(ignore_segments) if ignore_segments else ()
-
-        # Continuous redness map R - max(G, B): a glowing 1D fishing line forms a sharp two-sided
-        # ridge above BOTH perpendicular flanks, whereas smooth sunset sand isocontours and step
-        # edges (shorelines, bridges, lanterns) have near-zero contrast on at least one side.
-        b_ch = roi[:, :, 0].astype(np.int16)
-        g_ch = roi[:, :, 1].astype(np.int16)
-        r_ch = roi[:, :, 2].astype(np.int16)
-        redness = r_ch - np.maximum(g_ch, b_ch)
         ys: np.ndarray | None = None
         xs: np.ndarray | None = None
         checked = 0
 
         for best_len, (x1, y1, x2, y2) in candidates:
-            if best_len < 75.0 or checked >= 4:
+            if best_len < 75.0 or checked >= 12:
                 break
             global_seg = (rx + x1, ry + y1, rx + x2, ry + y2)
             if ignored and any(_segments_match_static_bg(global_seg, bg) for bg in ignored):
@@ -1791,9 +1835,8 @@ def run_reel_loop(
     red_clear_streak = 0
     red_events = 0
     last_red_seen_at = -1e9
-    last_popup_check_at = -1e9
+    next_popup_check_at = -1e9
     last_net_check_at = -1e9
-    hidden_hud_popup_streak = 0
     used_background = False
     hold_started_at: float | None = None
     outcome = "timeout"
@@ -1927,6 +1970,7 @@ def run_reel_loop(
                 outcome = "focus_lost"
                 break
 
+            loop_start = now_fn()
             frame = capture_frame()
             if frame is None:
                 if sleep_fn(0.05) is False:
@@ -2001,37 +2045,29 @@ def run_reel_loop(
                 else:
                     tab_visible_streak = 0
 
-            # Priority 2.5: Blocking modal (social overlay or 06:00 monthly card) occluding the water & HUD.
+            # Priority 2.5: Blocking social modal occluding the water during reeling.
+            # Note: the game hides both the idle Tab badge and active cast-rod icon during
+            # side-view reeling, so HUD absence must NEVER be treated as popup occlusion here.
             if (
                 dismiss_blocking_popup is not None
                 and elapsed >= 0.60
-                and (now - last_popup_check_at) >= 1.0
+                and now >= next_popup_check_at
             ):
-                last_popup_check_at = now
-                friend_modal = has_fishing_social_popup(frame)
-                rod_occluded = False
-                if (
-                    not friend_modal
-                    and elapsed >= 4.0
-                    and not red_active
-                    and not toast_scored
-                    and getattr(vision, "rod_action_ready", False)
-                    and not _is_idle_hud(vision, frame)
-                    and not is_cast_line_active(vision, frame)
-                ):
-                    hidden_hud_popup_streak += 1
-                    rod_occluded = hidden_hud_popup_streak >= 2
-                else:
-                    hidden_hud_popup_streak = 0
-                if friend_modal or rod_occluded:
+                next_popup_check_at = now + 1.0
+                if has_fishing_social_popup(frame):
                     _hold(False)
                     if dismiss_blocking_popup(frame):
                         tab_visible_streak = 0
-                        hidden_hud_popup_streak = 0
                         red_active = False
                         red_clear_streak = 0
                         line_lock.reset()
+                        next_popup_check_at = now_fn() + 1.0
                         continue
+                    # Visual cue did not match a dismissible popup: back off and resume reeling immediately.
+                    next_popup_check_at = now_fn() + 5.0
+                    if not _can_drive() or not _hold(True):
+                        outcome = "focus_lost"
+                        break
 
             # Priority 3: Initial hookset lift protection (unconditional hold, ignore early splash).
             # Across all 23 fish configs, minimum time to first danger state is 1.30s; any red-line
@@ -2134,15 +2170,19 @@ def run_reel_loop(
                     if not _hold(True):
                         outcome = "focus_lost"
                         break
+                    iter_s = max(0.0, now_fn() - loop_start)
                     wait_s = min(0.055, max(0.015, eff_hb_hold - held_s))
-                    if sleep_fn(wait_s) is False:
+                    adaptive_wait_s = max(0.005, wait_s - iter_s)
+                    if sleep_fn(adaptive_wait_s) is False:
                         outcome = "stopped"
                         break
                 else:
                     if not _hold(True):
                         outcome = "focus_lost"
                         break
-                    if sleep_fn(0.055) is False:
+                    iter_s = max(0.0, now_fn() - loop_start)
+                    adaptive_wait_s = max(0.005, 0.055 - iter_s)
+                    if sleep_fn(adaptive_wait_s) is False:
                         outcome = "stopped"
                         break
     finally:
@@ -2439,14 +2479,19 @@ def _matches_blocking_overlay_texts(texts: Iterable[str]) -> str | None:
 
 
 def _has_friendship_completion_cue(frame: np.ndarray | None) -> bool:
-    """Find the paired yellow stars above the friendship completion heading."""
+    """Find the paired golden-yellow stars on the dimmed friendship completion overlay."""
     if (frame is None or getattr(frame, "ndim", 0) != 3
             or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3):
         return False
     x, y, w, h = FRIENDSHIP_STARS_ROI
     hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    yellow = cv2.inRange(hsv, (17, 110, 175), (44, 255, 255))
+    # Keep hue strictly inside golden yellow (<= 34) so sunlit yellow-green grass slopes
+    # (H≈36..44) never match, and require a dimmed modal surround behind the stars.
+    yellow = cv2.inRange(hsv, (16, 140, 180), (34, 255, 255))
     if cv2.countNonZero(yellow) < 1800:
+        return False
+    bg_mask = yellow == 0
+    if not np.any(bg_mask) or float(np.median(hsv[:, :, 2][bg_mask])) > 135.0:
         return False
     _, _, components, _ = cv2.connectedComponentsWithStats(yellow)
     return any(

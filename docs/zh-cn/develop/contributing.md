@@ -2,6 +2,14 @@
 
 欢迎为 MaaPetit 提交问题修复、游戏机制适配、性能优化或文档改进。为减少评审往返并保护所有用户的本地配置与账号安全，提交 Pull Request 前请阅读以下协作约定。
 
+## 开工前先认领，避免重复撞车
+
+在正式动手修改代码前，请先做一个简单同步，避免多位贡献者同时修复同一个问题而白费精力：
+
+1. **先查状态**：查看对应 Issue 评论区与当前 Open PR 列表，确认是否已有人在跟进。
+2. **留言认领或开 Draft PR 占位**：确认无人跟进后，在对应 Issue 下留言认领（维护者看到后会尽量协助标注 Assignee），或先提交一个关联该 Issue 的 **Draft PR** 占位；无对应 Issue 的新功能也建议先开 Issue 或 Draft PR 简述思路。
+3. **暂缓或放弃时知会一声**：若中途无暇继续，请在原 Issue 下回复释放认领，方便其他贡献者接手。
+
 ## Fork 与分支工作流
 
 1. Fork 上游仓库 `architect9331/MaaPetit` 到个人账号，从最新的上游 `main` 分支切出独立的功能或修复分支（例如 `feat/bazaar-route`、`fix/hdr-crop`、`docs/fishing-faq`）。
@@ -18,7 +26,7 @@
 
 1. **项目版本号**：日常 PR **不要**自行修改 `interface.json` 中的 `version`。项目版本号统一由维护者在触发 `Build Windows x64` 发版工作流时自动递增。
 2. **三端客户端版本号**：`client/package.json`、`client/src-tauri/Cargo.toml` 与 `client/src-tauri/tauri.conf.json` 中的 `version` 字段必须时刻保持一致（不一致会导致 `python scripts/release.py check` 报错拦截）。日常修改 `client/` 代码时同样无需手动改版本号，发版工作流检测到 `client/` 变更后会自动同步递增这三处。
-3. **Python 依赖三锁同步**：非必要不新增第三方二进制 wheel，以控制运行包体积（例如 ONNX 推理直接复用 `agent/ort_ctypes.py`）。确需升级或调整 Python 依赖时，必须同时更新 `build/runtime.lock.json`（含官方 wheel URL 与 SHA-256）、`requirements.txt` 与 `requirements.lock`。
+3. **Python 依赖锁同步**：非必要不向 `pyproject.toml` 的 `[project].dependencies` 新增第三方二进制 wheel，以控制运行包体积（例如 ONNX 推理直接复用 `agent/ort_ctypes.py`，开发/发版工具依赖放在 `[dependency-groups]`）。确需升级或调整 Python 依赖时，更新 `pyproject.toml` 并执行 `uv lock`；若涉及 Python 或 MaaFramework 版本变动，同步更新 `.python-version` 与 `build/runtime.lock.json`。
 4. **OCR 模型锁同步**：更新 `resource/model/ocr/` 下的文件时，必须同步更新 `build/resource-models.lock.json` 的 `size`、`sha256`、`source` 元数据以及 `THIRD_PARTY_NOTICES.md`。
 5. **双语资源同步**：新增或修改任务/选项的 `$` 文案时，必须同时更新 `resource/i18n/zh_cn.json` 与 `resource/i18n/en_us.json`；修改 `docs/` 文档时，同步维护 `docs/zh-cn/`、`docs/en-us/` 及 `docs/nav.json`（详见 [文档编写规范](documentation-guidelines.md)）。
 
@@ -29,8 +37,8 @@
 在提交 PR 前，请先在本机通过以下命令（详见 [测试、CI 与发布](testing-and-ci.md)）：
 
 ```powershell
-python scripts/release.py check
-python -m unittest discover -s tests -p "test_*.py" -v
+uv run --frozen python scripts/release.py check
+uv run --frozen python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 若改动涉及 `client/src/` 前端代码，额外运行 `pnpm --dir client run build`；若涉及 `client/src-tauri/` Rust 代码，额外运行 `cargo check --manifest-path client/src-tauri/Cargo.toml --locked` 与 `cargo test`。为新增的复杂识别逻辑、过滤规则或状态机补充对应的 `tests/test_*.py` 离线单测能显著加快合入速度。

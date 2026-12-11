@@ -47,7 +47,13 @@ import {
   clearPendingUpdateInfo,
   isDebugVersion,
 } from '@/services/updateService';
-import { checkForSilentUpdate, scheduleAutoUpdateChecks } from '@/services/silentUpdater';
+import {
+  checkForSilentUpdate,
+  MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
+  scheduleAutoUpdateChecks,
+  setAutoTaskLaunchPending,
+  tryAutoInstallUpdate,
+} from '@/services/silentUpdater';
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
@@ -221,6 +227,7 @@ function App() {
     setInterfaceTranslations,
     setBasePath,
     setDataPath,
+    backendOS,
     setBackendOS,
     setConfigPersistenceReady,
     basePath,
@@ -232,7 +239,6 @@ function App() {
     projectInterface,
     interfaceTranslations,
     language,
-    mirrorChyanSettings,
     sidePanelExpanded,
     setWindowSize: setWindowSizeStore,
     setWindowPosition: setWindowPositionStore,
@@ -259,6 +265,7 @@ function App() {
       setInterfaceTranslations: state.setInterfaceTranslations,
       setBasePath: state.setBasePath,
       setDataPath: state.setDataPath,
+      backendOS: state.backendOS,
       setBackendOS: state.setBackendOS,
       setConfigPersistenceReady: state.setConfigPersistenceReady,
       basePath: state.basePath,
@@ -270,7 +277,6 @@ function App() {
       projectInterface: state.projectInterface,
       interfaceTranslations: state.interfaceTranslations,
       language: state.language,
-      mirrorChyanSettings: state.mirrorChyanSettings,
       sidePanelExpanded: state.sidePanelExpanded,
       setWindowSize: state.setWindowSize,
       setWindowPosition: state.setWindowPosition,
@@ -440,31 +446,67 @@ function App() {
   const initialized = useRef(false);
   const [updateStartupReady, setUpdateStartupReady] = useState(false);
   useEffect(() => {
-    const settings = mirrorChyanSettings;
     if (
       !updateStartupReady
       || loadingState !== 'success'
       || !isTauri()
       || import.meta.env.DEV
+      || backendOS === 'macos'
       || isDebugVersion(projectInterface?.version)
-      || settings.autoUpdate === false
     ) {
       return;
     }
 
     return scheduleAutoUpdateChecks(
-      () => useAppStore.getState().mirrorChyanSettings.autoUpdate === false
-        ? Promise.resolve()
-        : checkForSilentUpdate(),
-      settings.autoCheckIntervalMinutes ?? 30,
+      () => checkForSilentUpdate(),
+      MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
     );
   }, [
     updateStartupReady,
     loadingState,
+    backendOS,
     projectInterface?.version,
-    mirrorChyanSettings.autoUpdate,
-    mirrorChyanSettings.autoCheckIntervalMinutes,
   ]);
+
+  // 监听任务 / 常驻辅助空闲与更新下载完成，空闲后自动安装并重启
+  useEffect(() => {
+    if (
+      !isTauri()
+      || import.meta.env.DEV
+      || backendOS === 'macos'
+      || isDebugVersion(projectInterface?.version)
+    ) {
+      return;
+    }
+    const unsubApp = useAppStore.subscribe((state, prev) => {
+      const wasRunning = prev.instances.some((i) => i.isRunning);
+      const nowRunning = state.instances.some((i) => i.isRunning);
+      const downloadJustCompleted =
+        prev.downloadStatus !== 'completed' && state.downloadStatus === 'completed';
+      if ((wasRunning && !nowRunning) || downloadJustCompleted) {
+        void tryAutoInstallUpdate();
+      }
+    });
+    const unsubExploration = useExplorationStore.subscribe((state, prev) => {
+      const wasBusy = prev.status === 'running' || prev.status === 'starting' || prev.status === 'stopping';
+      const nowBusy = state.status === 'running' || state.status === 'starting' || state.status === 'stopping';
+      if (wasBusy && !nowBusy) {
+        void tryAutoInstallUpdate();
+      }
+    });
+    // 兜底覆盖钓鱼/窗口保留等非 Store 繁忙态释放后的自动安装
+    const idlePoll = window.setInterval(() => {
+      const state = useAppStore.getState();
+      if (state.downloadStatus === 'completed' && state.installStatus === 'idle') {
+        void tryAutoInstallUpdate();
+      }
+    }, 3000);
+    return () => {
+      unsubApp();
+      unsubExploration();
+      window.clearInterval(idlePoll);
+    };
+  }, [backendOS, projectInterface?.version]);
 
   // 设置窗口标题（根据 ProjectInterface V2 协议）
   useEffect(() => {
@@ -971,11 +1013,15 @@ function App() {
       const dispatchPendingAutoStartTasks = () => {
         if (!autoStartTasksPending) return;
         autoStartTasksPending = false;
+        setAutoTaskLaunchPending(true);
         setTimeout(() => {
           document.dispatchEvent(
             new CustomEvent('mxu-start-tasks', {
               detail: {
                 source: 'autostart',
+                onSettled: () => {
+                  setAutoTaskLaunchPending(false);
+                },
               },
             }),
           );
@@ -1009,10 +1055,12 @@ function App() {
       // 检查是否有待安装的更新（上次下载完成但未安装）
       // 调试版本跳过待安装更新检测
       let pendingUpdatePath: string | null = null;
-      if (!isDebugVersion(result.interface.version)) {
+      let hasPendingUpdate = false;
+      if (result.backendOS !== 'macos' && !isDebugVersion(result.interface.version)) {
         const pendingUpdate = await getPendingUpdateInfo(result.interface.version);
         if (pendingUpdate) {
           pendingUpdatePath = pendingUpdate.downloadSavePath ?? null;
+          hasPendingUpdate = true;
           if (isTauri()) {
             void cleanupOrphanCache(pendingUpdatePath);
           }
@@ -1038,7 +1086,14 @@ function App() {
         void cleanupOrphanCache(pendingUpdatePath);
       }
 
-      // Background downloads never delay task startup.
+      // 启动时若已有下载好的待安装包，先自动安装并重启到新版本再执行任务；失败或外部安装程序时再继续启动任务。
+      if (hasPendingUpdate && result.backendOS !== 'macos' && isTauri() && !import.meta.env.DEV) {
+        const installed = await tryAutoInstallUpdate();
+        if (installed && useAppStore.getState().installStatus === 'completed') {
+          return;
+        }
+      }
+
       dispatchPendingAutoStartTasks();
       setUpdateStartupReady(true);
     } catch (err) {

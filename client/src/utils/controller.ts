@@ -1,5 +1,8 @@
 import type { ControllerItem, ControllerType, SavedDeviceInfo } from '@/types/interface';
-import type { AdbDevice, ControllerConfig } from '@/types/maa';
+import type { AdbDevice, ControllerConfig, GamescopeInstance } from '@/types/maa';
+import { maaService } from '@/services/maaService';
+import { loggers } from '@/utils/logger';
+import { isTauri } from '@/utils/paths';
 import {
   LinuxInputMethod,
   LinuxScreencapMethod,
@@ -12,6 +15,23 @@ import {
 } from '@/types/maa';
 
 export type DesktopWindowControllerType = Extract<ControllerType, 'Win32' | 'MacOS' | 'Gamepad'>;
+
+/**
+ * 选择快捷服务使用的控制器：优先当前实例所选，其次 Win32，再其次 MacOS，最后首个 Linux。
+ *
+ * interfaceLoader 已按后端 OS 过滤控制器，因此非 Windows 平台不会回退到 Win32。
+ */
+export function resolvePreferredController(
+  controllers: readonly ControllerItem[],
+  preferredName?: string,
+): ControllerItem | undefined {
+  return (
+    controllers.find((item) => item.name === preferredName) ??
+    controllers.find((item) => item.type === 'Win32') ??
+    controllers.find((item) => item.type === 'MacOS') ??
+    controllers.find((item) => item.type === 'Linux')
+  );
+}
 
 /** 使用 MaaToolkit 桌面窗口发现流程的控制器类型。 */
 export function isDesktopWindowControllerType(
@@ -223,6 +243,19 @@ export function getLinuxDeviceName(
 const UINPUT_DEVICE = '/dev/uinput';
 
 /**
+ * UInput 需要非零屏幕尺寸才能初始化。仅在本地 Tauri 桌面端且未保存过尺寸时，
+ * 用当前桌面分辨率兜底（远程 WebUI 浏览器的屏幕尺寸不代表 Linux 宿主机），
+ * 避免后端收到 `0x0` 后只报 `Invalid screen dimensions`。若使用分数缩放，仍以用户手填为准。
+ */
+export function defaultUinputScreenSize(): { width?: number; height?: number } {
+  if (!isTauri() || typeof window === 'undefined' || !window.screen) return {};
+  const { width, height } = window.screen;
+  if (!(width > 0) || !(height > 0)) return {};
+  const ratio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  return { width: Math.round(width * ratio), height: Math.round(height * ratio) };
+}
+
+/**
  * 将 wlr/wayland socket 路径/名称规范化为 `wayland-<n>` 显示名。
  *
  * 支持三种常见形态：`wayland-1`、`/run/user/1000/wayland-0`、`wayland-1.sock`。
@@ -254,18 +287,139 @@ export function buildLinuxControllerConfig(
   },
 ): ControllerConfig {
   const linux = controller?.linux;
+  const inputMethod = parseLinuxInputMethod(linux?.input);
+  const uinputDefault =
+    inputMethod === LinuxInputMethod.UInput ? defaultUinputScreenSize() : {};
 
   return {
     type: 'Linux',
     screencap_method: parseLinuxScreencapMethod(linux?.screencap),
-    input_method: parseLinuxInputMethod(linux?.input),
+    input_method: inputMethod,
     pipewire_source: linux?.pipewire_source ?? 'Gamescope',
     wlr_socket_path: discovery.wlrSocketPath,
     pw_node_id: discovery.pwNodeId,
     eis_socket_path: discovery.eisSocketPath,
-    uinput_screen_width: discovery.uinputScreenWidth,
-    uinput_screen_height: discovery.uinputScreenHeight,
+    uinput_screen_width: discovery.uinputScreenWidth ?? uinputDefault.width,
+    uinput_screen_height: discovery.uinputScreenHeight ?? uinputDefault.height,
     use_win32_vk_code: linux?.use_win32_vk_code ?? false,
     display_short_side: controller?.display_short_side,
   };
+}
+
+export interface PreferredControllerConnection {
+  config: ControllerConfig;
+  deviceName: string;
+  targetType: 'window' | 'device';
+}
+
+/**
+ * 按控制器类型完成快捷服务（钓鱼 / 路线 / 常驻辅助）的连接发现。
+ *
+ * Win32 保持原有窗口发现流程；Linux 复用 gamescope / wlr / Portal 设备发现。
+ * 未找到可用设备时返回 `null`，由调用方决定提示与重试策略。
+ */
+export async function connectPreferredController(
+  controller: ControllerItem,
+  savedDevice: SavedDeviceInfo | undefined,
+  hdrOptions?: { mode?: 'auto' | 'force' | 'off'; brightness?: number },
+  options?: { quiet?: boolean },
+): Promise<PreferredControllerConnection | null> {
+  if (controller.type === 'Win32') {
+    const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+    const windows = await maaService.findWin32Windows(classRegex, titleRegex, options?.quiet);
+    if (!windows[0]) return null;
+    const config = buildDesktopWindowControllerConfig(controller, windows[0].handle, hdrOptions);
+    if (!config) return null;
+    return {
+      config,
+      deviceName: windows[0].window_name || windows[0].class_name,
+      targetType: 'window',
+    };
+  }
+
+  if (controller.type === 'Linux') {
+    const found = await discoverLinuxControllerConfig(
+      controller,
+      savedDevice,
+      { portal: 'Portal', linux: 'Linux' },
+      options?.quiet,
+    );
+    return found ? { ...found, targetType: 'device' } : null;
+  }
+
+  return null;
+}
+
+const linuxLog = loggers.task;
+
+/**
+ * 发现 Linux 控制器所需的全部设备并构建运行时配置。
+ * savedDevice 存在时按保存值精确匹配，否则自动选择第一个。
+ */
+export async function discoverLinuxControllerConfig(
+  controller: ControllerItem,
+  savedDevice: SavedDeviceInfo | undefined,
+  labels: { portal: string; linux: string },
+  quiet = false,
+): Promise<{ config: ControllerConfig; deviceName: string } | null> {
+  const needs = getLinuxDiscoveryNeeds(controller);
+
+  let wlrPath: string | undefined;
+  let gamescopeInstance: GamescopeInstance | undefined;
+
+  if (needs.needWlrSocket) {
+    const sockets = await maaService.findWlrootsSockets(quiet);
+    const matched = savedDevice?.wlrSocketPath
+      ? sockets.find((socket) => socket === savedDevice.wlrSocketPath)
+      : sockets[0];
+    if (!matched) {
+      if (!quiet) {
+        linuxLog.warn(
+          `未找到 WlRoots socket${savedDevice?.wlrSocketPath ? ` (${savedDevice.wlrSocketPath})` : ''}`,
+        );
+      }
+      return null;
+    }
+    wlrPath = matched;
+  }
+  if (needs.needGamescopeNode || needs.needEisSocket) {
+    const instances = await maaService.findGamescopeInstances(quiet);
+    const eligible = instances.filter((instance) => {
+      if (needs.needGamescopeNode && instance.pipewire_node_id === 0) return false;
+      if (needs.needEisSocket && !instance.eis_socket_path) return false;
+      return true;
+    });
+    const matched =
+      savedDevice?.gamescopeDisplayNo !== undefined
+        ? eligible.find((instance) => instance.display_no === savedDevice.gamescopeDisplayNo)
+        : eligible[0];
+    if (!matched) {
+      if (!quiet) {
+        linuxLog.warn(
+          `未找到 gamescope 实例${savedDevice?.gamescopeDisplayNo !== undefined ? ` (gamescope-${savedDevice.gamescopeDisplayNo})` : ''}`,
+        );
+      }
+      return null;
+    }
+    gamescopeInstance = matched;
+  }
+
+  const config = buildLinuxControllerConfig(controller, {
+    wlrSocketPath: wlrPath,
+    pwNodeId: gamescopeInstance?.pipewire_node_id,
+    eisSocketPath: gamescopeInstance?.eis_socket_path || undefined,
+    uinputScreenWidth: savedDevice?.uinputScreenWidth,
+    uinputScreenHeight: savedDevice?.uinputScreenHeight,
+  });
+
+  const deviceName = getLinuxDeviceName(
+    controller,
+    {
+      wlrSocketPath: wlrPath,
+      gamescopeDisplayNo: gamescopeInstance?.display_no,
+    },
+    labels,
+  );
+
+  return { config, deviceName };
 }

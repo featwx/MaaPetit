@@ -20,44 +20,71 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 | `mirrorchyan_rid` | `string` | `"MaaPetit"` | MirrorChyan project identifier (`mirrorchyan_multiplatform: true`) |
 | `auto_update_ui` / `auto_update_maafw` | `boolean` | `true` | Enables client UI and MaaFramework update checks |
 | `icon` | `string` | `"resource/icon.png"` | Application icon relative to repository root |
-| `agent_OS` | `string[]` | `["win"]` | Supported operating system targets |
+| `agent_OS` | `string[]` | `["win", "linux"]` | Supported operating system targets |
 | `languages` | `object` | `zh_cn`, `zh_tw`, `en_us`, `ja_jp`, `ko_kr` | Maps locale codes to translation JSON files |
-| `controller` | `object[]` | `[petit_windows]` | Win32 window matcher, capture method, and input mode |
-| `resource` | `object[]` | `[default]` | Points MaaFramework at `./resource` for `petit_windows` |
-| `agent` | `object` | `child_exec`, `child_args` | Spawns `./python/python.exe -u ./agent/main.py <socket_id>` |
+| `controller` | `object[]` | `[petit_windows, petit_linux_gamescope, petit_linux_portal]` | Win32 and Linux controller definitions (filtered by backend OS) |
+| `resource` | `object[]` | `[default]` | Points MaaFramework at `./resource` for Windows and Linux controllers |
+| `agent` | `object` | `child_exec`, `child_args` | Spawns `./python/python.exe -u ./agent/main.py <socket_id>` (auto-resolved on Linux) |
 | `group` | `object[]` | 5 task groups | UI grouping metadata (`routine`, `game_control`, `periodic`, `daily`, `developer`) |
 | `telemetry` | `object` | `sentry` config | Production crash/trace DSN and diagnostic upload endpoints |
 | `import` | `string[]` | 10 relative paths | Ordered list of `options/*.json` and `tasks/*.json` fragments |
 | `task` | `object[]` | `[]` | Empty in root manifest; populated from `import` files |
 
-### Controller Contract (`petit_windows`)
+### Controller Contracts (`petit_windows`, `petit_linux_gamescope`, `petit_linux_portal`)
+
+`interface.json` declares one Windows controller and two Linux controllers (the frontend removes incompatible controller types based on the backend OS):
 
 ```json
-{
-  "name": "petit_windows",
-  "label": "$controller.petit_windows.label",
-  "description": "$controller.petit_windows.description",
-  "type": "Win32",
-  "display_short_side": 720,
-  "permission_required": true,
-  "win32": {
-    "class_regex": "^(UnityWndClass|UnrealWindow)$",
-    "window_regex": "^\\s*(Petit\\s*Planet|星布谷地)\\s*$",
-    "screencap": "FramePool",
-    "screencap_fallbacks": [
-      "DXGI_DesktopDup_Window",
-      "ScreenDC",
-      "PrintWindow"
-    ],
-    "mouse": "Seize",
-    "keyboard": "Seize"
+[
+  {
+    "name": "petit_windows",
+    "label": "$controller.petit_windows.label",
+    "description": "$controller.petit_windows.description",
+    "type": "Win32",
+    "display_short_side": 720,
+    "permission_required": true,
+    "win32": {
+      "class_regex": "^(UnityWndClass|UnrealWindow)$",
+      "window_regex": "^\\s*(Petit\\s*Planet|星布谷地)\\s*$",
+      "screencap": "FramePool",
+      "screencap_fallbacks": ["DXGI_DesktopDup_Window", "ScreenDC", "PrintWindow"],
+      "mouse": "Seize",
+      "keyboard": "Seize"
+    }
+  },
+  {
+    "name": "petit_linux_gamescope",
+    "label": "$controller.petit_linux_gamescope.label",
+    "description": "$controller.petit_linux_gamescope.description",
+    "type": "Linux",
+    "display_short_side": 720,
+    "linux": {
+      "screencap": "PipeWire",
+      "pipewire_source": "Gamescope",
+      "input": "Libei",
+      "use_win32_vk_code": true
+    }
+  },
+  {
+    "name": "petit_linux_portal",
+    "label": "$controller.petit_linux_portal.label",
+    "description": "$controller.petit_linux_portal.description",
+    "type": "Linux",
+    "display_short_side": 720,
+    "linux": {
+      "screencap": "PipeWire",
+      "pipewire_source": "Portal",
+      "input": "UInput",
+      "use_win32_vk_code": true
+    }
   }
-}
+]
 ```
 
 - `display_short_side: 720` instructs MaaFramework to scale captured frames so the shorter dimension equals `720` pixels (`1280x720` on `16:9` windows).
-- `permission_required: true` prompts elevation checks when the game runs as Administrator.
-- When HDR capture (`hdrCaptureMode = auto` on an active HDR display, or `force`) is enabled in the desktop client, Rust wraps the underlying `Win32` controller with a `MaaCustomControllerCreate` proxy that replaces 8-bit `FramePool` capture with WGC FP16 + GPU tone mapping while forwarding `Seize` mouse and keyboard calls unchanged.
+- On Windows, `permission_required: true` prompts elevation checks when the game runs as Administrator. When HDR capture (`hdrCaptureMode = auto` on an active HDR display, or `force`) is enabled in the desktop client, Rust wraps the underlying `Win32` controller with a `MaaCustomControllerCreate` proxy that replaces 8-bit `FramePool` capture with WGC FP16 + GPU tone mapping while forwarding `Seize` mouse and keyboard calls unchanged.
+- On Linux, both controllers set `use_win32_vk_code: true` so MaaFramework translates Win32 virtual-key codes to Linux `evdev` keycodes; `petit_linux_gamescope` discovers Gamescope PipeWire + `libei` EIS sockets automatically, while `petit_linux_portal` opens an `xdg-desktop-portal` ScreenCast stream and sends input via `/dev/uinput`.
+- On non-Windows hosts, when `agent.child_exec` (`"./python/python.exe"`) does not exist on disk, `maa_agent.rs` resolves the interpreter in order: `MAAPETIT_PYTHON` -> `./python/bin/python3` -> `./python/bin/python` -> `./.venv/bin/python3` -> `./venv/bin/python3` -> `python3` on `PATH`, preserving the Windows portable layout and HTTP trusted-agent allowlist.
 
 ### Localization (`$i18n_key`) Resolution
 

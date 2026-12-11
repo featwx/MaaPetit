@@ -9,17 +9,19 @@
 - **pnpm**：固定为 **`10.28.0`**，由 `client/package.json` 的 `packageManager` 字段（含 SHA-512 校验串）锁定。构建脚本通过 `npm` 将该版本直接安装到 `.build/build-tools/` 并在后续构建中复用，无需全局手动安装；前端依赖安装强制启用 `--frozen-lockfile`（冻结 `client/pnpm-lock.yaml`）。
 - **Rust**：固定为 **`1.99.0`**，由根目录 `rust-toolchain.toml` 锁定。安装 Rust 时须选择 `x86_64-pc-windows-msvc` 工具链；构建桌面端时强制使用 `Cargo.lock` 与 `--locked`。若仓库 `.build/cargo/bin/cargo.exe` 存在局部工具链，构建脚本会临时切换 `CARGO_HOME` 与 `RUSTUP_HOME` 至 `.build/` 下，运行结束后恢复原环境变量，不改动系统 `PATH`。
 - **C++ 编译工具链**：Visual Studio 2022 或 Visual Studio Build Tools 2022，勾选「使用 C++ 的桌面开发」工作负载及 Windows 10/11 SDK。
-- **Python**：构建主机需安装 Python **`3.11` 或更高版本**（仅调用标准库执行校验与组装脚本）；打包产出的便携运行包则使用独立下载的嵌入式 Python **`3.12.10`**。
+- **Python 与 uv**：推荐安装 [uv](https://docs.astral.sh/uv/)（自动按 `.python-version` 准备 CPython **`3.12.10`** 并按 `uv.lock` 安装锁定依赖；组装运行包时由 `scripts/release.py` 调用 `uv` 安装 wheels）；打包产出的便携运行包自带独立下载的嵌入式 Python **`3.12.10`**。
 - **终端与网络**：PowerShell（推荐使用 PowerShell 7 `pwsh`，也兼容系统自带的 `powershell`），并具备访问 `registry.npmjs.org`、`crates.io`、`files.pythonhosted.org`、`www.python.org` 与 `github.com` 的网络连接。
 
 > [!TIP]
 > HDR 截图模块的 `hdr_tonemap.hlsl`（`cs_5_0`）采用运行时通过 `libloading` 动态加载系统 `d3dcompiler_47.dll` 编译的方案，零新增 Rust crate，构建主机无需额外配置离线 `fxc.exe` 路径。
 
-## Linux 开发运行（阶段 1）
+## Linux 开发与运行（实验性）
 
-阶段 1 只验证桌面客户端（Tauri 2 + WebKitGTK）在 Linux 上可编译、可启动：主窗口、`interface.json`/配置读写、离线工作台与窗口/托盘行为。Linux 控制器与 Python Agent 的跨平台支持属于阶段 2；当前 `interface.json` 的 `petit_windows` 会被前端按后端 OS 过滤，Linux 上连接面板没有可用控制器，任务启动也不可用。
+Linux 支持桌面客户端（Tauri 2 + WebKitGTK）、Linux 控制器连接与 Python Agent 任务执行；目前不生成 Linux 发行安装包，也不改动 Windows 默认构建链路与 `scripts/build.ps1`。
 
 ### 系统依赖
+
+构建期系统依赖（Tauri / WebKitGTK）：
 
 Fedora：
 
@@ -42,26 +44,37 @@ Arch：
 sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 librsvg openssl libsoup3 base-devel
 ```
 
-- Rust `1.99.0` 由根目录 `rust-toolchain.toml` 锁定；首次执行 `cargo` 时会按文件中的 `targets` 额外安装 Windows target，属正常现象。
-- Node.js `24.13.0`（`.node-version`）与 pnpm `10.28.0`（`client/package.json` 的 `packageManager`）。`scripts/linux-dev.sh` 把 pnpm 安装到 `.build/build-tools/`，不修改全局环境；其他 Node 版本可用于本地调试，发版构建必须使用锁定版本。
-- MaaFramework `5.14.2` Linux x86_64：
+运行期依赖与工具：
+
+- **Linux 控制器系统库**：PipeWire（`libpipewire-0.3`）、`libei`（Gamescope 输入）与 `dbus`（`xdg-desktop-portal` ScreenCast）；若使用 `Portal + UInput` 模式，当前用户还需具备 `/dev/uinput` 读写权限。
+- **Rust**：`1.99.0`（由根目录 `rust-toolchain.toml` 锁定；首次执行 `cargo` 时会按文件中的 `targets` 额外安装 Windows target，属正常现象）。
+- **Node.js / pnpm**：Node.js `24.13.0`（`.node-version`）与 pnpm `10.28.0`（`client/package.json` 的 `packageManager`）。`scripts/linux-dev.sh` 把 pnpm 安装到 `.build/build-tools/`，不修改全局环境；其他 Node 版本可用于本地调试，发版构建必须使用锁定版本。
+- **Python 运行环境（推荐 `uv`）**：在仓库根目录运行 `uv sync`（按 `.python-version` `3.12.10` 与 `uv.lock` 创建 `.venv/` 并安装锁定依赖）。
+- **MaaFramework `5.14.2` Linux x86_64**：
   `https://github.com/MaaXYZ/MaaFramework/releases/download/v5.14.2/MAA-linux-x86_64-v5.14.2.zip`
   SHA-256：`638d61b914861f9cb7b500fe3fcc3232f552421fe5f0f65d7e88352c929a7706`。解压后把目录路径传给 `MAAFW_LINUX_DIR`。
 
 ### 命令
 
 ```bash
-# 编译检查：前端 tsc/vite + Rust cargo check
+# 1. 准备 Python 3.12 运行环境（创建 .venv/）
+uv sync
+
+# 2. 编译检查：前端 tsc/vite + Rust cargo check
 scripts/linux-dev.sh check
 
-# 编译 debug 客户端（client/src-tauri/target/debug/mxu，内嵌前端静态资源）
+# 3. 编译 debug 客户端（client/src-tauri/target/debug/mxu，内嵌前端静态资源）
 scripts/linux-dev.sh build
 
-# 组装 .build/linux-dev/ 运行目录并启动（默认选用较新的 debug/release 产物，也可传 debug 或 release）
+# 4. 组装 .build/linux-dev/ 运行目录并启动（默认选用较新的 debug/release 产物，也可传 debug 或 release）
 MAAFW_LINUX_DIR=/path/to/MAA-linux-x86_64-v5.14.2 scripts/linux-dev.sh run
 ```
 
-`run` 不依赖 Node.js/pnpm，会把选定的客户端二进制复制到 `.build/linux-dev/mxu`，把 `libMaaFramework.so` 所在目录的全部 `.so*`（含 `libMaaToolkit.so`、`libMaaAgentClient.so` 及运行依赖）复制到 `.build/linux-dev/maafw/`，并以符号链接挂载仓库的 `interface.json`、`options/`、`tasks/`、`resource/`、`agent/`、`ai/`。配置与日志写入 `.build/linux-dev/config/` 与 `.build/linux-dev/debug/`，不污染仓库根目录。
+`run` 不依赖 Node.js/pnpm：
+
+- 会把选定的客户端二进制复制到 `.build/linux-dev/mxu`，把 `libMaaFramework.so` 所在目录的全部 `.so*`（含 `libMaaToolkit.so`、`libMaaAgentClient.so`、`libMaaLinuxControlUnit.so`、`libonnxruntime.so.1` 及运行依赖）复制到 `.build/linux-dev/maafw/`，并以符号链接挂载仓库的 `interface.json`、`options/`、`tasks/`、`resource/`、`agent/`、`ai/`。
+- 会自动导出 `MAAFW_BINARY_PATH=.build/linux-dev/maafw`；若未预设 `MAAPETIT_PYTHON` 且存在仓库 `.venv/bin/python3`，会自动使用 `.venv/bin/python3`（也可手动设置 `MAAPETIT_PYTHON=/path/to/python3` 覆盖，未设置时后端会依次探测 `cwd/python/bin/python3`、`.venv` 与 `PATH` 中的 `python3`）。
+- 配置与日志写入 `.build/linux-dev/config/` 与 `.build/linux-dev/debug/`，不污染仓库根目录。
 
 发布级 Tauri 构建（不生成安装器）与 Windows 使用同一入口：
 
@@ -72,16 +85,17 @@ pnpm --dir client install --frozen-lockfile
 pnpm --dir client run build:app
 ```
 
-输出为 `client/src-tauri/target/release/mxu`。阶段 1 不生成 Linux 发行包，也不修改 `scripts/build.ps1`。
+输出为 `client/src-tauri/target/release/mxu`。
 
 ### 已知限制与排错
 
-- Linux 控制器条目与 `agent.child_exec` 的跨平台写法属于阶段 2；当前版本在 Linux 上只能打开界面，不能连接游戏或启动任务。
+- 当前暂不生成 Linux 正式发行压缩包或 CI 构建产物；`启动游戏` 与 `关闭游戏` 仅面向 Windows 端，在 Linux 任务列表中保持隐藏。
 - GNOME 默认不显示托盘图标时，安装并启用 AppIndicator/KStatusNotifierItem 扩展；托盘初始化失败只记录日志，不影响主窗口。
 - Wayland 下若 WebKitGTK 出现空白窗口，可用 `WEBKIT_DISABLE_DMABUF_RENDERER=1 MAAFW_LINUX_DIR=... scripts/linux-dev.sh run` 重试。
 - 若 `libMaaFramework.so` 文件存在但日志显示 `dlopen` 加载失败，先确认 `MAAFW_LINUX_DIR` 解压完整；界面本身仍可打开。但在 release 构建下若缺失 `.build/linux-dev/maafw/libMaaFramework.so` 文件，启动完整性校验会弹出提示并阻止继续加载。
 - 只运行 `cargo build --release` 或 `cargo build` 得到的是仍指向 Vite dev server 的调试版前端（窗口里显示 `Could not connect to localhost:1420`）；请使用 `scripts/linux-dev.sh build`（内部调用 `tauri build --no-bundle --debug`）或发布级构建 `pnpm --dir client run build:app`（即 `tauri build --no-bundle`）。
-- Fedora 45 起系统 OpenSSL 升到 4.0，而 `Cargo.lock` 锁定的 `openssl-sys 0.9.111`（经 `native-tls` 引入）只支持到 OpenSSL 3.x，`cargo check` 会在该依赖的 build script 直接中止。请用 OpenSSL 3.x 的发行版构建（Fedora 44、Debian 13 等已验证），升级该依赖留待阶段 2 决定。
+- Fedora 45 起系统 OpenSSL 升到 4.0，而 `Cargo.lock` 锁定的 `openssl-sys 0.9.111`（经 `native-tls` 引入）只支持到 OpenSSL 3.x，`cargo check` 会在该依赖的 build script 直接中止。请用 OpenSSL 3.x 的发行版构建（Fedora 44、Debian 13 等已验证），或在本地对应环境中按需调整 OpenSSL 3.x 兼容工具链。
+- 控制器选型、Flatpak 启动器配合 Gamescope 包装以及 Portal 权限排错见[连接、画面与 HDR](../manual/connection.md#linuxgnome-wayland连接与验证)与[常见问题与排障](../manual/faq.md#linuxgnome-wayland常见问题)。
 
 ## 使用 `scripts/build.ps1` 构建
 
@@ -92,7 +106,6 @@ pnpm --dir client run build:app
 | 参数 | 可选值 / 默认值 | 用途 |
 | --- | --- | --- |
 | `-Action` | `Package`（默认）、`Check`、`Runtime`、`Build`、`Local` | 指定要执行的构建阶段 |
-| `-Python` | 默认 `'python'` | 指定构建主机使用的 Python 3.11+ 可执行文件路径（例如已装好运行目录的 `F:/MaaPetit/python/python.exe`） |
 | `-ClientCache` | 默认空字符串 | `Package` 模式下若指定预编译客户端缓存目录且校验通过，则跳过前端与 Rust 编译直接组装运行包 |
 | `-SaveClientCache` | 默认空字符串 | `Package` 编译成功后将桌面客户端二进制与许可证元数据写入指定缓存目录 |
 | `-PnpmStore` | 默认空字符串 | 覆盖 `pnpm install --store-dir` 路径（相对路径基于仓库根目录解析，便于 CI 缓存） |
@@ -109,7 +122,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 
 1. 验证主机 Python 版本 `>= 3.11`，调用 `python scripts/release.py check` 核对源码清单、三端版本号、JSON/Python 语法与 OCR 模型 SHA-256。
 2. 核对 Node.js `v24.13.0` 与 pnpm `10.28.0`，在 `client/` 下执行 `pnpm install --frozen-lockfile` 与 `pnpm build:app`（调用 `tauri build --no-bundle -- --locked`）。
-3. 按 `build/runtime.lock.json` 从锁定地址下载嵌入式 Python `3.12.10`、MaaFramework SDK `5.14.2` 及全部 Windows x64 Python wheels，逐个核对 SHA-256（下载缓存保存在 `.build/downloads/`）。
+3. 按 `build/runtime.lock.json` 从锁定地址下载嵌入式 Python `3.12.10` 与 MaaFramework SDK `5.14.2`（核对 SHA-256，缓存在 `.build/downloads/`），再通过 `uv export --frozen --no-default-groups` 与 `uv pip install --target --require-hashes` 将 6 个锁定 Windows x64 Python wheels 安装进嵌入式运行环境。
 4. 组装临时运行环境目录 `.build/runtime-<随机GUID>/`，在真实内嵌 Python 下执行 Agent 模块导入与 MaaFramework 资源加载自检（`verify-runtime`），收集第三方依赖许可证。
 5. 在 `artifacts/` 下产出运行包、源码包、可选传统安装包与校验清单：
    - `artifacts/MaaPetit-v<interface版本>-win-x86_64.zip`：开箱即用的 Windows x64 便携运行包。
@@ -148,7 +161,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Build
 当你在本地解压了运行环境并直接在仓库根目录调试桌面程序时，运行：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Local -Python F:/MaaPetit/python/python.exe
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Local
 ```
 
 `Local` 在完成客户端编译后会执行 `Update-LocalClient` 安全替换流程：
@@ -167,15 +180,18 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Local -P
 
 ## 运行时依赖锁与模型锁
 
-### Python 与 MaaFramework 锁定（`build/runtime.lock.json`）
+### Python 与 MaaFramework 锁定（`build/runtime.lock.json` 与 `uv.lock`）
 
-`build/runtime.lock.json` 固定了 `windows-x86_64` 运行包所需的全部二进制下载地址、精确版本与 SHA-256：
+`build/runtime.lock.json` 仅记录两个非 PyPI Windows x64 二进制压缩包的 SHA-256 校验值（版本号与下载地址分别由 `.python-version` 和 `uv.lock` 推导，避免重复声明版本号）：
 
-- CPython 嵌入式包：`python-3.12.10-embed-amd64.zip`
-- MaaFramework 原生 SDK：`MAA-win-x86_64-v5.14.2.zip`
-- 6 个预编译 Python wheels：`maafw==5.14.2`、`MaaAgentBinary==1.0.1`、`numpy==1.26.4`、`opencv-python==4.10.0.84`、`scipy==1.13.1`、`StrEnum==0.4.15`
+- CPython 嵌入式包（`python_embed_sha256`）：按 `.python-version` 推导 `python-{version}-embed-amd64.zip`
+- MaaFramework 原生 SDK（`maafw_sdk_sha256`）：按 `uv.lock` 中的 `maafw` 版本推导 `MAA-win-x86_64-v{version}.zip`
 
-根目录 `requirements.txt` 声明同一组包名与版本，`requirements.lock` 记录同一组版本与 `--hash=sha256:...`。`scripts/release.py` 在打包时校验完 SHA-256 后直接把 wheel 解压展开进嵌入式 Python 环境，运行包内无需安装 `pip`，也无需在用户机器上联网拉取依赖。更新任何 Python 依赖时，必须同步更新 `build/runtime.lock.json`、`requirements.txt` 与 `requirements.lock`。
+根目录 `pyproject.toml` 与 `uv.lock` 作为 Python 依赖的单一真源（`[project].dependencies` 仅包含 6 个运行时依赖，`pillow` 等发版/开发辅助依赖隔离在 `[dependency-groups]` 中，不会进入运行包）：
+
+- `maafw==5.14.2`、`MaaAgentBinary==1.0.1`、`numpy==1.26.4`、`opencv-python==4.10.0.84`、`scipy==1.13.1`、`StrEnum==0.4.15`
+
+`scripts/release.py` 在打包时执行 `uv export --frozen --no-default-groups` 并通过 `uv pip install --target --require-hashes --only-binary :all:` 直接将锁定 wheel 写入嵌入式 `python/Lib/site-packages`（同时移除与 `maafw/` 重复的 `maa/bin/` DLL），运行包内无需安装 `pip`，也无需在用户机器上联网拉取依赖。更新 Python 依赖时只需更新 `pyproject.toml` 并执行 `uv lock`；若升级 `maafw` 或 Python 版本，须同步更新 `.python-version` 与 `build/runtime.lock.json`。
 
 ### OCR 模型锁定（`build/resource-models.lock.json`）
 

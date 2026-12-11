@@ -13,9 +13,13 @@ for candidate in (str(project_dir), str(agent_dir)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
-maafw_dir = project_dir / "maafw"
-if maafw_dir.is_dir():
-    os.environ["MAAFW_BINARY_PATH"] = str(maafw_dir)
+if not os.environ.get("MAAFW_BINARY_PATH"):
+    # agent/ 在 Linux 开发脚本中是指向仓库的软链：Path(__file__).resolve() 指向仓库根，
+    # 而实际运行目录是 .build/linux-dev，因此再回退到当前工作目录下的 maafw。
+    for maafw_dir in (project_dir / "maafw", Path.cwd() / "maafw"):
+        if maafw_dir.is_dir():
+            os.environ["MAAFW_BINARY_PATH"] = str(maafw_dir)
+            break
 
 from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker

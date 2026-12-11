@@ -904,6 +904,55 @@ def is_window_foreground(window_id: int, *, quartz=None, appkit=None) -> bool:
     return False
 
 
+def _ax_set_frontmost(pid: int) -> bool:
+    """Bring a process to the front via Accessibility API (AXFrontmost).
+
+    On macOS 14+ / 27+, ``NSRunningApplication.activateWithOptions_`` called from
+    a background child process (agent python) may return True while being silently
+    ignored by cooperative activation. ``AXFrontmost`` reliably activates the game
+    window using the already-granted Accessibility permission.
+    """
+    if pid <= 0:
+        return False
+    try:
+        as_lib = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        )
+        cf = ctypes.CDLL(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        )
+        as_lib.AXUIElementCreateApplication.argtypes = [ctypes.c_int32]
+        as_lib.AXUIElementCreateApplication.restype = ctypes.c_void_p
+        as_lib.AXUIElementSetAttributeValue.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        as_lib.AXUIElementSetAttributeValue.restype = ctypes.c_int32
+        cf.CFStringCreateWithCString.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_uint32,
+        ]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        k_true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+        ax_app = as_lib.AXUIElementCreateApplication(int(pid))
+        if not ax_app:
+            return False
+        attr = cf.CFStringCreateWithCString(None, b"AXFrontmost", _K_CF_STRING_ENCODING_UTF8)
+        try:
+            err = int(as_lib.AXUIElementSetAttributeValue(ax_app, attr, k_true))
+            return err == 0
+        finally:
+            if attr:
+                cf.CFRelease(attr)
+            cf.CFRelease(ax_app)
+    except Exception as exc:
+        _LOGGER.debug("AXFrontmost 置前失败：%s", exc)
+        return False
+
+
 def focus_window(
     window_id: int,
     *,
@@ -911,7 +960,7 @@ def focus_window(
     quartz=None,
     appkit=None,
 ) -> bool:
-    """Bring the macOS game window to the foreground via NSRunningApplication with osascript fallback."""
+    """Bring the macOS game window to the foreground via NSRunningApplication, AXFrontmost, and osascript."""
     info = get_window_info(window_id, quartz=quartz)
     if info is None or info.owner_pid <= 0:
         return False
@@ -936,7 +985,22 @@ def focus_window(
         except Exception as exc:
             _LOGGER.debug("NSRunningApplication 置前失败：%s", exc)
 
-    if not activated:
+    if activated:
+        check_until = wall_time.monotonic() + 0.20
+        while wall_time.monotonic() < check_until:
+            if is_window_foreground(window_id, quartz=quartz, appkit=appkit):
+                return True
+            wall_time.sleep(0.04)
+
+    if not is_window_foreground(window_id, quartz=quartz, appkit=appkit):
+        if _ax_set_frontmost(info.owner_pid):
+            check_until = wall_time.monotonic() + 0.35
+            while wall_time.monotonic() < check_until:
+                if is_window_foreground(window_id, quartz=quartz, appkit=appkit):
+                    return True
+                wall_time.sleep(0.04)
+
+    if not is_window_foreground(window_id, quartz=quartz, appkit=appkit):
         try:
             res = subprocess.run(
                 [
@@ -1428,6 +1492,8 @@ class MacOSForegroundInput(ForegroundInput):
         self.bindings = bindings or GameKeys()
         self.user32 = None
         self.kernel32 = None
+        self.platform_mode = "macos"
+        self.supports_background_window_messages = False
 
         try:
             info = controller.info

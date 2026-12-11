@@ -62,7 +62,12 @@ def active_controller(root: Path) -> dict | None:
 
 
 def supports_foreground_inputs(controller):
-    if not isinstance(controller, dict) or controller.get("type") != "Win32":
+    if not isinstance(controller, dict):
+        return False
+    if controller.get("type") == "Linux":
+        linux = controller.get("linux")
+        return isinstance(linux, dict) and linux.get("input") in {"Libei", "UInput", "Wlr"}
+    if controller.get("type") != "Win32":
         return False
     win32 = controller.get("win32")
     allowed = {"Seize", "SeizeWithBlockInput"}

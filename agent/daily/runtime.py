@@ -128,6 +128,8 @@ class Runtime:
         if not self.allow_background:
             return False
         adapter = self._foreground_input()
+        if not getattr(adapter, "supports_background_window_messages", True):
+            return False
         return (not adapter.foreground()) and adapter.capturable()
 
     def _foreground_input(self) -> ForegroundInput:

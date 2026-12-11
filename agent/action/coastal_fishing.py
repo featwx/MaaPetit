@@ -1020,13 +1020,14 @@ class CoastalFishingAction(CustomAction):
                 if friend_hit or rod_occluded:
                     pop_res = dismiss_fishing_blocking_popup(runtime, frame)
                     cleared, after_pop = pop_res if isinstance(pop_res, tuple) else (bool(pop_res), None)
+                    occluded_hud_streak = 0
                     if cleared:
                         tab_return_streak = 0
                         no_nearby_fish_streak = 0
-                        occluded_hud_streak = 0
                         if after_pop is not None:
                             frame = after_pop
                         continue
+                    last_popup_check_at = now_b + 3.8
             if vision.tool_tab_ready and (now_b - bite_start) >= 1.8:
                 if vision.is_tool_visible(frame):
                     tab_return_streak += 1
@@ -3722,6 +3723,8 @@ class CoastalFishingAction(CustomAction):
             hidden_hud_miss_streak = 0
             blurred_rod_occluded_streak = 0
             hidden_hud_diag_logged = False
+            next_social_popup_check_at = -1e9
+            post_eat_hunger_grace_until = -1e9
 
             while not runtime.stopped:
                 if _check_stop_reached() is not None:
@@ -3848,7 +3851,7 @@ class CoastalFishingAction(CustomAction):
                         or getattr(fishing_vision, "rod_action_ready", False)
                     )
                 )
-                friend_popup_hint = has_fishing_social_popup(frame)
+                friend_popup_hint = now >= next_social_popup_check_at and has_fishing_social_popup(frame)
                 # Guard against translucent/blurred modals (e.g. monthly card) where the blurred Tab
                 # icon still satisfies `is_tool_visible` while the crisp idle rod icon disappears.
                 if (
@@ -3879,7 +3882,7 @@ class CoastalFishingAction(CustomAction):
                         fish_confirm_streak = 0
                         stall_grace_until = task_time.monotonic() + 2.0
                         continue
-                    rechk_friend_popup = has_fishing_social_popup(rechk)
+                    rechk_friend_popup = now >= next_social_popup_check_at and has_fishing_social_popup(rechk)
                     if (
                         not runtime.stopped
                         and detector.detect(rechk) is None
@@ -3904,72 +3907,79 @@ class CoastalFishingAction(CustomAction):
                             place_warned = False
                             stall_grace_until = task_time.monotonic() + 2.5
                             continue
-                        if patrol_only or is_idle_hud(fishing_vision, rechk):
+                        if friend_popup_hint or rechk_friend_popup:
+                            next_social_popup_check_at = task_time.monotonic() + 5.0
+                        if is_idle_hud(fishing_vision, rechk):
+                            hidden_hud_miss_streak = 0
+                            blurred_rod_occluded_streak = 0
+                            frame = rechk
+                        elif patrol_only:
                             hidden_hud_miss_streak = 0
                             blurred_rod_occluded_streak = 0
                             continue
-                        # Only click LMB to retract when the shifted active-cast rod icon confirms
-                        # the line is actually in the water; never click during eating/UI fade animations
-                        # (which would accidentally cast an idle rod and trigger a cast/retract loop).
-                        if not is_cast_line_active(fishing_vision, rechk):
-                            hidden_hud_miss_streak += 1
-                            if hidden_hud_miss_streak == 12 and not hidden_hud_diag_logged:
-                                hidden_hud_diag_logged = True
-                                fallback_net = network_guard.check_and_recover(
-                                    runtime,
-                                    rechk,
-                                    fishing_vision=fishing_vision,
-                                    adapter=adapter,
-                                    force_ocr=True,
-                                    dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
-                                )
-                                if fallback_net.fatal:
-                                    network_error_reason = fallback_net.message
-                                    stop_reason = fallback_net.message
-                                    break
-                                if fallback_net.status == "stopped" or runtime.stopped:
-                                    return False
-                                if fallback_net.recovered:
-                                    if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                        else:
+                            # Only click LMB to retract when the shifted active-cast rod icon confirms
+                            # the line is actually in the water; never click during eating/UI fade animations
+                            # (which would accidentally cast an idle rod and trigger a cast/retract loop).
+                            if not is_cast_line_active(fishing_vision, rechk):
+                                hidden_hud_miss_streak += 1
+                                if hidden_hud_miss_streak == 12 and not hidden_hud_diag_logged:
+                                    hidden_hud_diag_logged = True
+                                    fallback_net = network_guard.check_and_recover(
+                                        runtime,
+                                        rechk,
+                                        fishing_vision=fishing_vision,
+                                        adapter=adapter,
+                                        force_ocr=True,
+                                        dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
+                                    )
+                                    if fallback_net.fatal:
+                                        network_error_reason = fallback_net.message
+                                        stop_reason = fallback_net.message
+                                        break
+                                    if fallback_net.status == "stopped" or runtime.stopped:
                                         return False
-                                    self._pitch_to_top_down(runtime, adapter, steps=6, dy_step=200)
-                                    hidden_hud_miss_streak = 0
-                                    hidden_hud_diag_logged = False
-                                    prev_motion_frame = None
-                                    place_history.clear()
-                                    place_warned = False
-                                    stall_grace_until = task_time.monotonic() + 2.5
-                                    continue
-                                runtime.log("检测到主界面工具栏持续被遮挡且未匹配已知弹窗，正在继续等待界面恢复……")
-                                if callable(getattr(runtime, "diagnostic", None)):
-                                    runtime.diagnostic("coastal_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")
-                            runtime.sleep(0.25)
+                                    if fallback_net.recovered:
+                                        if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                                            return False
+                                        self._pitch_to_top_down(runtime, adapter, steps=6, dy_step=200)
+                                        hidden_hud_miss_streak = 0
+                                        hidden_hud_diag_logged = False
+                                        prev_motion_frame = None
+                                        place_history.clear()
+                                        place_warned = False
+                                        stall_grace_until = task_time.monotonic() + 2.5
+                                        continue
+                                    runtime.log("检测到主界面工具栏持续被遮挡且未匹配已知弹窗，正在继续等待界面恢复……")
+                                    if callable(getattr(runtime, "diagnostic", None)):
+                                        runtime.diagnostic("coastal_hidden_hud_stuck", "主界面工具栏持续被未知界面遮挡")
+                                runtime.sleep(0.25)
+                                continue
+                            hidden_hud_miss_streak = 0
+                            retract_attempts += 1
+                            runtime.log("检测到鱼线仍处于抛出状态，先自动收竿再继续巡逻。", detail=True)
+                            retracted = retract_cast_and_wait(
+                                runtime, adapter, fishing_vision, timeout_s=2.6, retries=1
+                            )
+                            if retracted:
+                                retract_attempts = 0
+                            elif retract_attempts >= 2:
+                                # If clicking still didn't restore the idle HUD (e.g. cast animation
+                                # just landed or UI momentarily hid HUD), pause briefly then allow retry
+                                # instead of deadlocking forever.
+                                runtime.sleep(1.2)
+                                retract_attempts = 0
+                            prev_motion_frame = None
+                            stall_ticks = 0
+                            fish_confirm_streak = 0
                             continue
-                        hidden_hud_miss_streak = 0
-                        retract_attempts += 1
-                        runtime.log("检测到鱼线仍处于抛出状态，先自动收竿再继续巡逻。", detail=True)
-                        retracted = retract_cast_and_wait(
-                            runtime, adapter, fishing_vision, timeout_s=2.6, retries=1
-                        )
-                        if retracted:
-                            retract_attempts = 0
-                        elif retract_attempts >= 2:
-                            # If clicking still didn't restore the idle HUD (e.g. cast animation
-                            # just landed or UI momentarily hid HUD), pause briefly then allow retry
-                            # instead of deadlocking forever.
-                            runtime.sleep(1.2)
-                            retract_attempts = 0
-                        prev_motion_frame = None
-                        stall_ticks = 0
-                        fish_confirm_streak = 0
-                        continue
                 else:
                     retract_attempts = 0
                     hidden_hud_miss_streak = 0
                     hidden_hud_diag_logged = False
 
                 # 4. Pre-patrol zero-hunger check.
-                if not patrol_only:
+                if not patrol_only and now >= post_eat_hunger_grace_until:
                     can_cont, eat_inc, frame = self._ensure_stamina(
                         runtime,
                         adapter,
@@ -3986,13 +3996,16 @@ class CoastalFishingAction(CustomAction):
                     eats += eat_inc
                     if not can_cont:
                         break
+                    if getattr(self, "_last_ensure_stamina_released", False):
+                        # 刚完成进食或刚由「还不是很饿/似乎还是很饱」确认当前不饿，短暂忽略饥饿条动画残影，避免连按 Z。
+                        post_eat_hunger_grace_until = task_time.monotonic() + 5.0
                     if eat_inc > 0:
                         walking = False
                         prev_motion_frame = None
                         place_history.clear()
                         place_warned = False
                         stall_ticks = 0
-                        # Allow eating animation to finish (it temporarily hides Tab) before
+                        # Allow eating animation and hunger number refresh to settle cleanly before
                         # checking for lingering casts or walking stall.
                         stall_grace_until = task_time.monotonic() + 3.2
                         if fishing_vision.tool_tab_ready or fishing_vision.rod_action_ready:

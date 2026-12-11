@@ -3,7 +3,12 @@ import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
 import { EXPLORATION_INSTANCE_ID as instanceId, explorationFeatures } from '@/types/exploration';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
-import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
+import {
+  connectPreferredController,
+  getLinuxDiscoveryNeeds,
+  requiresUnlockedWorkstation,
+  resolvePreferredController,
+} from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -37,6 +42,8 @@ let needsStop = false;
 let appliedSettings = '';
 let resourceKey = '';
 let revision = 0;
+// Portal ScreenCast 会弹授权框：只允许在用户显式启用或日常暂停后复用连接池时发起。
+let portalConnectArmed = false;
 
 function serialize<T>(work: () => Promise<T>): Promise<T> {
   const result = queue.then(work);
@@ -56,6 +63,8 @@ async function stop(destroy = false) {
   active = false;
   needsStop = false;
   appliedSettings = '';
+  // Controller 仍在连接池中：日常结束后重连不会再次弹出 Portal 授权框。
+  if (!destroy) portalConnectArmed = true;
   if (destroy) {
     await maaService.destroyInstance(instanceId);
     created = false;
@@ -88,7 +97,17 @@ async function reconcile() {
     return;
   }
   const state = useAppStore.getState();
-  const signature = JSON.stringify([state.explorationSettings, state.globalOptionValues]);
+  const activeInstance = state.instances.find((item) => item.id === state.activeInstanceId);
+  const preferredName = state.activeInstanceId
+    ? state.selectedController[state.activeInstanceId]
+    : undefined;
+  // 切换控制器/GameScope 实例/Portal 时必须重连，不能只比较辅助开关。
+  const signature = JSON.stringify([
+    state.explorationSettings,
+    state.globalOptionValues,
+    preferredName || activeInstance?.controllerName || '',
+    activeInstance?.savedDevice ?? null,
+  ]);
   if (active && !backend.instances[instanceId]?.isRunning) {
     const result = backend.instances[instanceId]?.taskRunState;
     if (result?.overallStatus === 'Succeeded' || result?.statuses[instanceId] === 'succeeded') {
@@ -114,36 +133,46 @@ async function reconcile() {
   check();
   if (!Object.values(state.explorationSettings).some(Boolean)) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
   const pi = state.projectInterface;
-  const controller = pi?.controller.find((item) => item.type === 'Win32' || item.type === 'MacOS');
+  const controller = resolvePreferredController(
+    pi?.controller ?? [],
+    preferredName || activeInstance?.controllerName,
+  );
   const resource = pi?.resource[0];
   if (!pi || !controller || !resource) throw new Error(i18n.t('residentAssist.error.missingEnv'));
+  const linuxNeeds = controller.type === 'Linux' ? getLinuxDiscoveryNeeds(controller) : null;
+  if (linuxNeeds?.isPortal && !portalConnectArmed) {
+    useExplorationStore.setState({ status: 'waiting', error: '' });
+    return;
+  }
   if (!state.maaInitialized) await maaService.init();
   check();
   // This runs every second while waiting, so nothing visible or costly happens before a window exists.
-  const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
-  const windows = await maaService.findWin32Windows(classRegex, titleRegex, true);
-  const window = windows[0];
-  if (!window) {
+  const connection = await connectPreferredController(
+    controller,
+    activeInstance?.savedDevice,
+    { mode: state.hdrCaptureMode, brightness: state.hdrBrightness },
+    { quiet: true },
+  );
+  if (!connection) {
     await stop(true);
     useExplorationStore.setState({ status: 'waiting', error: '' });
     return;
   }
+  // 用户显式启用的这一次 Portal 发现已完成；后续由连接池复用，避免重复授权。
+  if (linuxNeeds?.isPortal) portalConnectArmed = false;
   check();
   useExplorationStore.setState({ status: 'starting', error: '' });
-  if (await maaService.isWorkstationLocked()) throw new Error(i18n.t('residentAssist.error.workstationLocked'));
+  if (requiresUnlockedWorkstation(controller.type) && await maaService.isWorkstationLocked()) {
+    throw new Error(i18n.t('residentAssist.error.workstationLocked'));
+  }
   await startGlobalCallbackListener();
   if (!created) {
     await maaService.createInstance(instanceId);
     created = true;
   }
   check();
-  const config = buildDesktopWindowControllerConfig(controller, window.handle, {
-    mode: state.hdrCaptureMode,
-    brightness: state.hdrBrightness,
-  });
-  if (!config) throw new Error(i18n.t('residentAssist.error.invalidController'));
-  const ctrlId = await maaService.connectController(instanceId, config);
-  state.registerCtrlIdName(instanceId, ctrlId, window.window_name || window.class_name, 'window');
+  const ctrlId = await maaService.connectController(instanceId, connection.config);
+  state.registerCtrlIdName(instanceId, ctrlId, connection.deviceName, connection.targetType);
   if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error(i18n.t('residentAssist.error.connectFailed'));
   check();
   const paths = computeResourcePaths(resource, controller, state.basePath);
@@ -205,6 +234,7 @@ async function reconcileSafely() {
 
 export function setExplorationEnabled(enabled: boolean) {
   revision++;
+  if (enabled) portalConnectArmed = true;
   useAppStore.getState().setExplorationEnabledPreference(enabled);
   useExplorationStore.setState({ enabled, error: '', status: enabled ? 'starting' : 'stopping' });
   void serialize(reconcileSafely);
@@ -213,6 +243,7 @@ export function setExplorationEnabled(enabled: boolean) {
 /** Hydrate the persisted preference after the project config is loaded. */
 export function initializeExploration(enabled: boolean) {
   revision++;
+  // 持久化偏好恢复不算显式启用：Portal 需等待用户再次开启，避免启动即弹授权框。
   useExplorationStore.setState({ enabled, error: '', status: enabled ? 'starting' : 'off' });
   if (enabled) void serialize(reconcileSafely);
 }

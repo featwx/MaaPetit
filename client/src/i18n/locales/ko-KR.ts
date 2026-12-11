@@ -198,16 +198,16 @@ export default {
       "redownload": "업데이트 다시 다운로드",
       "retryInstall": "설치 다시 시도",
       "recheck": "다시 확인",
-      "autoUpdate": "백그라운드 자동 업데이트",
-      "autoUpdateHint": "조용히 확인하고 다운로드합니다. 상단 화살표를 누르면 적용 후 다시 시작합니다.",
+      "autoUpdate": "자동 업데이트(항상 사용)",
+      "autoUpdateHint": "업데이트를 자동으로 확인 및 다운로드하며 유휴 상태가 되면 자동 설치 후 다시 시작합니다. 아래 '정식 버전 / 베타 버전' 채널 전환으로 업데이트 빈도와 안정성을 조절하세요.",
       "interval": "확인 주기",
       "minutes": "{{count}}분",
-      "listening": "다음 업데이트 확인 대기 중",
+      "listening": "선택한 채널에서 자동 업데이트가 활성화되어 있습니다",
       "downloading": "{{version}} 백그라운드 다운로드 중 ({{percent}}%)",
-      "ready": "{{version}} 준비 완료. 눌러서 업데이트하고 다시 시작하세요.",
-      "applying": "업데이트 적용 및 다시 시작 중…",
+      "ready": "{{version}} 준비 완료. 작업이 끝나면 자동으로 설치하고 다시 시작합니다.",
+      "applying": "업데이트 자동 설치 및 다시 시작 중…",
       "failed": "업데이트 실패. 다시 시도하거나 설정을 확인하세요.",
-      "busy": "작업이 실행 중입니다. 중지한 후 업데이트하세요.",
+      "busy": "작업이 실행 중입니다. 작업이 끝나면 자동으로 업데이트하고 다시 시작합니다.",
       "settings": "업데이트 설정 열기",
       "updated": "{{version}} 업데이트 완료",
       "gotIt": "확인",
@@ -774,6 +774,7 @@ export default {
     portal: 'Portal',
     uinputWidth: '너비 (px)',
     uinputHeight: '높이 (px)',
+    uinputSizeRequired: 'UInput에는 화면 너비와 높이(픽셀, 예: 1920 × 1080)가 필요합니다.',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 창',
     macosPermissionsRequired:
@@ -845,7 +846,7 @@ export default {
     collapse: '상단 패널 접기',
     scrollToLogs: '로그 보기',
     freeOpenSourceNotice:
-      '[무료 오픈소스 안내] MaaPetit은 100% 무료 오픈소스 도구이며 공식적으로 판매하지 않습니다. 유료로 구매하셨다면 즉시 환불을 신청하고 판매자를 신고하세요! 공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633',
+      '[무료 오픈소스 안내] MaaPetit은 100% 무료 오픈소스 도구이며 공식적으로 판매하지 않습니다. 유료로 구매하셨다면 즉시 환불을 신청하고 판매자를 신고하세요! 공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063',
     // 로그 메시지
     messages: {
       // 연결 메시지
@@ -919,7 +920,7 @@ export default {
     freeNoticeTitle: '무료 오픈소스 및 되팔이 주의 안내',
     freeNoticeBody:
       'MaaPetit은 100% 무료 오픈소스 도구이며, 개발자는 어떤 플랫폼에서도 유료로 판매하거나 유료 인증키를 발급하지 않습니다. 비용을 지불하고 구매하셨다면 즉시 환불을 신청하고 판매자를 신고해 주세요!',
-    freeNoticeChannels: '공식 QQ 그룹: 1131051992 / 1139251633 · 공식 저장소:',
+    freeNoticeChannels: '공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063 · 공식 저장소:',
     freeNoticeMirrorNote:
       '참고: MirrorChyan은 선택 사항인 제3자 고속 다운로드 미러일 뿐이며, 소프트웨어 본체는 완전히 무료입니다.',
   },
@@ -1489,6 +1490,11 @@ export default {
         shortLabel: '점프',
         hint: '오른쪽에 노란색 점프 안내가 나타나면 자동으로 Space를 눌러 장애물을 넘습니다',
       },
+      AssistAutoSprint: {
+        label: '자동 질주',
+        shortLabel: '질주',
+        hint: '게임이 활성화된 상태에서 이동 중 오른쪽 아래 달리기 아이콘을 확인하고 Shift를 눌러 질주',
+      },
       AssistAutoCatch: {
         label: '자동 갯벌 채집',
         shortLabel: '갯벌 채집',
@@ -1554,7 +1560,7 @@ export default {
     freeNoticeBody:
       'MaaPetit은 100% 무료 오픈소스 도구이며, 개발자는 어떤 플랫폼에서도 유료로 판매하거나 유료 인증키를 발급하지 않습니다. 비용을 지불하고 구매하셨다면 즉시 환불을 신청하고 판매자를 신고해 주세요!',
     freeNoticeChannels:
-      '공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633',
+      '공식 저장소: https://github.com/architect9331/MaaPetit · 공식 QQ 그룹: 1131051992 / 1139251633 / 1129074063',
     freeNoticeMirrorNote:
       '참고: MirrorChyan은 선택 사항인 제3자 고속 다운로드 미러일 뿐이며, 소프트웨어 본체는 완전히 무료입니다.',
     disclaimerBody: 'MaaPetit은 비공식 오픈소스 도구로 게임 개발사와 무관합니다. 게임 파일을 수정하거나 메모리를 읽고 쓰지 않고 화면 캡처와 키보드·마우스 입력 시뮬레이션만으로 Petit Planet을 조작하지만, 서드파티 도구는 여전히 게임 약관에 위배될 수 있습니다. ',

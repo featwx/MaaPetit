@@ -9,12 +9,12 @@ MaaPetit separates fast source/unit verification (run on every push and pull req
 Run from the repository root with Python `3.11+`:
 
 ```powershell
-python scripts/release.py check
+uv run --frozen python scripts/release.py check
 ```
 
 `verify_source()` validates all of the following in a couple of seconds:
 
-- `requirements.txt` and `requirements.lock` (including `--hash=sha256:...` digests) match every wheel in `build/runtime.lock.json`.
+- `uv.lock` is in sync with `pyproject.toml` (`uv lock --check --offline --no-cache`).
 - `client/package.json`, `client/src-tauri/tauri.conf.json`, and `client/src-tauri/Cargo.toml` share the exact same client version string.
 - Every OCR file in `build/resource-models.lock.json` (`det.onnx`, `rec.onnx`, `keys.txt`) matches its pinned byte size and SHA-256 hash.
 - Every fragment in `interface.json` `import` and every locale dictionary in `interface.json` `languages` exists on disk.
@@ -22,10 +22,10 @@ python scripts/release.py check
 
 ### 2. Python Unit Test Suite (`unittest`)
 
-Install `numpy` and `opencv-python` (or `opencv-python-headless`, or use an assembled `.build/runtime-*/python/python.exe`) and run the standard-library test runner:
+Sync the locked Python environment with `uv` (automatically provisions CPython `3.12.10` and all pinned runtime + dev/test packages from `uv.lock`) and run the standard-library test runner:
 
 ```powershell
-python -m unittest discover -s tests -p "test_*.py" -v
+uv run --frozen python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 Key test modules under `tests/`:

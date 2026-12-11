@@ -2,6 +2,14 @@
 
 Contributions for bug fixes, game patch updates, UI fixes, and bilingual docs are welcome. Focused pull requests tested in-game get reviewed much faster.
 
+## Claim Issues Early to Avoid Duplicate Work
+
+Before starting implementation, please coordinate briefly so multiple contributors do not end up fixing the same issue in parallel:
+
+1. **Check existing work**: Review the target issue comments and open PRs first to make sure nobody is already working on it.
+2. **Leave a claim comment or open a Draft PR**: If the issue is unclaimed, comment on the issue to claim it (maintainers will help set the Assignee when possible) or open a **Draft PR** linked to the issue as a placeholder. For new features without an issue, please open an issue or Draft PR outlining your approach first.
+3. **Release if you step away**: If you no longer have time to finish, leave a quick note on the issue so another contributor can pick it up.
+
 ## Fork & Branch Workflow
 
 1. Fork `architect9331/MaaPetit` and create a focused topic branch off `main` (for example, `fix/fishing-bite-roi` or `docs/hdr-troubleshooting`).
@@ -12,7 +20,7 @@ Contributions for bug fixes, game patch updates, UI fixes, and bilingual docs ar
 
 - **Do not bump release tags in feature PRs**: Leave `interface.json` `version` and release tags untouched in ordinary pull requests. Instead, add a concise user-facing summary bullet under `## [待发布]` at the top of `CHANGELOG.md`. Automated `workflow_dispatch` release runs handle version bumping and tag creation.
 - **Three-file client version parity**: Whenever client versions are updated, `client/package.json`, `client/src-tauri/Cargo.toml`, and `client/src-tauri/tauri.conf.json` must match identically (`python scripts/release.py check` enforces this).
-- **Zero unnecessary runtime bloat**: Do not add heavyweight Python packages (`onnxruntime`, `torch`, `pillow`, etc.) without maintainer discussion. Use `agent/ort_ctypes.py` against MaaFramework's bundled `onnxruntime_maa.dll` and OpenCV/NumPy primitives already locked in `build/runtime.lock.json`. If a dependency or OCR model change is approved, update `requirements.txt`, `requirements.lock`, `build/runtime.lock.json`, `build/resource-models.lock.json`, and `THIRD_PARTY_NOTICES.md` in the same commit.
+- **Zero unnecessary runtime bloat**: Do not add heavyweight Python packages (`onnxruntime`, `torch`, `pillow`, etc.) to `[project].dependencies` without maintainer discussion (dev/release-only tooling belongs in `[dependency-groups]`). Use `agent/ort_ctypes.py` against MaaFramework's bundled `onnxruntime_maa.dll` and OpenCV/NumPy primitives already locked in `pyproject.toml` / `uv.lock`. If a dependency or OCR model change is approved, update `pyproject.toml`, `uv.lock`, `.python-version` / `build/runtime.lock.json`, `build/resource-models.lock.json`, and `THIRD_PARTY_NOTICES.md` in the same commit.
 - **Bilingual parity**:
   - Any new or modified task/option label in `tasks/*.json` or `options/*.json` must update both `resource/i18n/zh_cn.json` and `resource/i18n/en_us.json`.
   - Any documentation change under `docs/zh-cn/` must be mirrored at the matching path under `docs/en-us/` (see [Documentation Guidelines](documentation-guidelines.md)).
@@ -23,8 +31,8 @@ Run all applicable automated checks locally before opening your pull request:
 
 ```powershell
 # Always run manifest, hash, i18n, docs, and unit tests
-python scripts/release.py check
-python -m unittest discover -s tests -p "test_*.py" -v
+uv run --frozen python scripts/release.py check
+uv run --frozen python -m unittest discover -s tests -p "test_*.py" -v
 
 # Run when modifying client/src/
 cd client && pnpm install --frozen-lockfile && pnpm run build
@@ -55,5 +63,5 @@ By submitting a pull request, you agree to license your code contributions under
 ## Developer Community
 
 - **Developer & contributor QQ group**: `1136899996` (architecture discussion, vision model coordination, and PR reviews).
-- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`.
+- **Player feedback QQ groups**: Group 1 `1131051992`, Group 2 `1139251633`, Group 3 `1129074063`.
 - **Issue tracker**: [GitHub Issues](https://github.com/architect9331/MaaPetit/issues).

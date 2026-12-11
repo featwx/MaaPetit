@@ -1,6 +1,7 @@
 """Offline regression tests for AI fish detector, coastal ocean/pier segmentation, and pier bypass."""
 from __future__ import annotations
 
+import os
 import threading
 from types import SimpleNamespace
 import unittest
@@ -1844,6 +1845,35 @@ class TestCoastalAIHelpers(unittest.TestCase):
             dll.write_bytes(b"placeholder")
             with patch.dict(os.environ, {"MAAFW_BINARY_PATH": tmp}):
                 self.assertEqual(ort_mod.find_onnxruntime_dll(), dll)
+
+    @unittest.skipIf(os.name == "nt", "Linux shared-library names")
+    def test_find_onnxruntime_dll_uses_linux_sonames(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+        import ort_ctypes as ort_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            soname = base / "libonnxruntime.so.1"
+            soname.write_bytes(b"placeholder")
+            with patch.dict(os.environ, {"MAAFW_BINARY_PATH": tmp}):
+                self.assertEqual(ort_mod.find_onnxruntime_dll(), soname)
+
+            maa_variant = base / "libonnxruntime_maa.so"
+            maa_variant.write_bytes(b"placeholder")
+            with patch.dict(os.environ, {"MAAFW_BINARY_PATH": tmp}):
+                self.assertEqual(ort_mod.find_onnxruntime_dll(), maa_variant)
+
+            explicit = base / "custom-onnxruntime.so.1"
+            explicit.write_bytes(b"placeholder")
+            with patch.dict(os.environ, {"MAAFW_BINARY_PATH": tmp}):
+                self.assertEqual(ort_mod.find_onnxruntime_dll(explicit), explicit)
+
+            self.assertEqual(
+                ort_mod._onnxruntime_library_names(),
+                ("libonnxruntime_maa.so", "libonnxruntime.so.1", "libonnxruntime.so"),
+            )
 
     def test_pier_localizer_multi_lighting_atlas_and_ocean_side_filter(self) -> None:
         import coastal_pier_pose as pp

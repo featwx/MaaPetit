@@ -198,16 +198,16 @@ export default {
       "redownload": "重新下載更新",
       "retryInstall": "重試安裝",
       "recheck": "重新檢查",
-      "autoUpdate": "背景自動更新",
-      "autoUpdateHint": "靜默檢查並下載，點擊頂欄箭頭後套用並重新啟動",
+      "autoUpdate": "自動更新（強制保持最新）",
+      "autoUpdateHint": "自動檢查並下載更新，任務空閒時自動安裝並重新啟動；透過下方「正式版 / 公測版」頻道控制更新頻率與穩定性。",
       "interval": "檢查週期",
       "minutes": "{{count}} 分鐘",
-      "listening": "等待背景檢查更新",
+      "listening": "自動更新已開啟，將定期檢查目前頻道的新版本",
       "downloading": "正在背景下載 {{version}}（{{percent}}%）",
-      "ready": "{{version}} 已下載，點擊重新啟動並更新",
-      "applying": "正在套用更新並重新啟動…",
+      "ready": "{{version}} 已下載，任務空閒後將自動安裝並重新啟動",
+      "applying": "正在自動安裝更新並重新啟動…",
       "failed": "更新失敗，點擊重試或查看設定",
-      "busy": "任務正在執行，請先停止任務再點擊更新。",
+      "busy": "任務正在執行，任務結束後將自動安裝並重新啟動。",
       "settings": "開啟更新設定",
       "updated": "已更新至 {{version}}",
       "gotIt": "知道了",
@@ -768,6 +768,7 @@ export default {
     portal: 'Portal',
     uinputWidth: '寬 (px)',
     uinputHeight: '高 (px)',
+    uinputSizeRequired: 'UInput 需要填寫螢幕寬高（像素），例如 1920 × 1080。',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 視窗',
     macosPermissionsRequired:
@@ -835,7 +836,7 @@ export default {
     collapse: '摺疊上方面板',
     scrollToLogs: '查看日誌',
     freeOpenSourceNotice:
-      '【免費開源聲明】MaaPetit 完全免費開源，官方從未在閒魚/淘寶等任何平台販售，若您為付費購買請立即申請退款並檢舉賣家！官方儲存庫：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633',
+      '【免費開源聲明】MaaPetit 完全免費開源，官方從未在閒魚/淘寶等任何平台販售，若您為付費購買請立即申請退款並檢舉賣家！官方儲存庫：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633 / 1129074063',
     // 日誌訊息
     messages: {
       // 連接訊息
@@ -908,7 +909,7 @@ export default {
     freeNoticeTitle: '免費開源防詐騙聲明',
     freeNoticeBody:
       'MaaPetit 完全免費開源，官方從未在閒魚、淘寶、拼多多等任何平台販售，也不存在付費卡密或啟用碼。如果您是透過付費購買取得的本軟體，請立即申請退款並檢舉賣家！',
-    freeNoticeChannels: '官方 QQ 群：1131051992 / 1139251633 · 官方儲存庫：',
+    freeNoticeChannels: '官方 QQ 群：1131051992 / 1139251633 / 1129074063 · 官方儲存庫：',
     freeNoticeMirrorNote:
       '註：Mirror醬 僅為可選第三方高速下載通道，軟體本體 100% 免費，與任何收費商家無關。',
   },
@@ -1466,6 +1467,11 @@ export default {
         shortLabel: '跳躍',
         hint: '遇到右側黃色跳躍提示自動按空白鍵翻越障礙',
       },
+      AssistAutoSprint: {
+        label: '自動疾跑',
+        shortLabel: '疾跑',
+        hint: '遊戲在前景時，移動中辨識右下角跑步圖示，自動按 Shift 疾跑',
+      },
       AssistAutoCatch: {
         label: '自動趕海',
         shortLabel: '趕海',
@@ -1531,7 +1537,7 @@ export default {
     freeNoticeBody:
       'MaaPetit 完全免費開源，官方從未在閒魚、淘寶、拼多多等任何平台販售，也不存在付費卡密或啟用碼。如果您是透過付費購買取得的本軟體，請立即申請退款並檢舉賣家！',
     freeNoticeChannels:
-      '官方儲存庫：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633',
+      '官方儲存庫：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633 / 1129074063',
     freeNoticeMirrorNote:
       '註：Mirror醬 僅為可選第三方高速下載通道，軟體本體 100% 免費，與任何收費商家無關。',
     disclaimerBody: 'MaaPetit 是非官方的開源工具，與遊戲開發商無關。它僅透過截圖和模擬鍵鼠操作《星布谷地》，不修改遊戲檔案，也不讀寫記憶體，但第三方工具仍可能不符合遊戲規範。',

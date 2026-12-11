@@ -65,6 +65,8 @@ def focus_window(hwnd):
     if sys.platform == "darwin":
         from platform_macos import focus_window as _mac_focus_window
         return _mac_focus_window(hwnd)
+    if os.name != "nt":
+        return False
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.IsWindow.argtypes = [wintypes.HWND]
@@ -126,6 +128,8 @@ def game_window():
     if sys.platform == "darwin":
         from platform_macos import find_game_window_tuple
         return find_game_window_tuple()
+    if os.name != "nt":
+        return None
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]

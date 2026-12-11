@@ -17,6 +17,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import threading
 import urllib.request
@@ -76,6 +77,31 @@ def telemetry_enabled() -> bool:
     return enabled_env == "1" and dev_env != "1" and bool(resolve_telemetry_url())
 
 
+_WIN_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]")
+_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])(?:/(?:Users|home|root|var|tmp|mnt|Volumes)/|~/)"
+)
+
+
+def _looks_like_path(text: str) -> bool:
+    return (
+        "\\\\" in text
+        or "file://" in text.lower()
+        or bool(_WIN_DRIVE_PATH_RE.search(text))
+        or bool(_POSIX_PATH_RE.search(text))
+    )
+
+
+def _sanitize_str(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    # Check path patterns before truncating so long paths cannot bypass redaction.
+    if _looks_like_path(cleaned):
+        return "<redacted>"
+    return cleaned[:64]
+
+
 def _sanitize_value(value, *, depth: int = 0):
     if depth > 3 or value is None:
         return None
@@ -87,14 +113,10 @@ def _sanitize_value(value, *, depth: int = 0):
         if value != value or value in (float("inf"), float("-inf")):
             return None
         return round(value, 3)
+    if isinstance(value, os.PathLike):
+        return "<redacted>"
     if isinstance(value, str):
-        cleaned = value.strip()
-        if not cleaned or len(cleaned) > 64:
-            return cleaned[:64] if cleaned else ""
-        # Strip anything looking like a Windows or POSIX filesystem path.
-        if ":\\" in cleaned or cleaned.startswith("\\\\") or cleaned.startswith("/Users/"):
-            return "<redacted>"
-        return cleaned
+        return _sanitize_str(value)
     if isinstance(value, (list, tuple)):
         return [_sanitize_value(v, depth=depth + 1) for v in list(value)[:20]]
     if isinstance(value, dict):
@@ -107,7 +129,7 @@ def _sanitize_value(value, *, depth: int = 0):
             if sv is not None:
                 out[ks] = sv
         return out
-    return str(value)[:64]
+    return _sanitize_str(str(value))
 
 
 def _classify_aspect(w: int, h: int) -> str:

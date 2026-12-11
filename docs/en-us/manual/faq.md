@@ -51,9 +51,23 @@ Solutions for the most common startup, window capture, simulated input, HDR, fis
 - MaaPetit is open-source under `AGPL-3.0-only`, with all source code and GitHub Actions release builds published in the official repository. Unsigned portable binaries and input-simulation libraries occasionally trigger heuristic false positives.
 - Verify you downloaded from official [GitHub Releases](https://github.com/architect9331/MaaPetit/releases) or [MirrorChyan](https://mirrorchyan.com/zh/projects?rid=MaaPetit&source=maapetit_readme), add the extracted MaaPetit directory to your antivirus exclusions, or check **Windows Security -> App & browser control -> Smart App Control** if `python.exe` is blocked from spawning.
 
+## Linux (GNOME Wayland) Troubleshooting
+
+- **Clicks miss their targets under Portal, or logs say `1152×720` does not match the display profile**:
+  - When running fullscreen on a 16:10 display, set **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** to **`16:10 Fullscreen`**.
+  - In GNOME's ScreenCast prompt, share the **Entire Screen / Monitor** rather than a single window, and verify the UInput width/height fields match that monitor's pixel resolution.
+- **Portal controller fails to open `/dev/uinput` or ignores input**: Confirm your user has read/write permissions on `/dev/uinput`, or switch to the Gamescope controller (which uses `libei` and needs no `/dev/uinput` access).
+- **Gamescope controller finds 0 instances**: When using a Flatpak launcher (such as `anime-games-launcher`), Gamescope launched inside the sandbox isolates its socket from the host `$XDG_RUNTIME_DIR`. Wrap the Flatpak launcher with host `gamescope` instead (see [Connection, Display & HDR](connection.md#linux-gnome-wayland-connection--verification)), and check host visibility with:
+  ```bash
+  ls -la /run/user/$(id -u)/gamescope*
+  pw-cli list-objects Node | grep -i gamescope
+  ```
+- **Tasks fail to spawn the Python Agent**: Run `uv sync` in the repository root (or set `MAAPETIT_PYTHON` to a Python 3.12 interpreter with `maafw`, `numpy`, `opencv-python`, and `scipy`), and launch via `MAAFW_LINUX_DIR=... scripts/linux-dev.sh run` so `MAAFW_BINARY_PATH` and `LD_LIBRARY_PATH` are exported. See [Build & Packaging](../develop/build.md#linux-development--runtime-experimental).
+- **`Start Game` and `Close Game` do not appear**: Both rely on Windows launcher paths and Win32 process APIs and are hidden on Linux by design; launch and close the game through your community launcher.
+
 ## Reporting Bugs & Exporting Diagnostic Logs
 
 1. Open **Settings -> Debug** and click **Export Logs** to bundle recent logs and UID-masked failure snapshots into a single `.zip` archive (capped at `24.5 MB`).
 2. Share the exported archive along with your game resolution, display profile (`16:9` or `16:10`), Windows HDR mode, and scene description in:
-   - **User QQ Groups**: `1131051992` (Group 1) or `1139251633` (Group 2)
+   - **User QQ Groups**: `1131051992` (Group 1) / `1139251633` (Group 2) / `1129074063` (Group 3)
    - **GitHub Issues**: [architect9331/MaaPetit/issues](https://github.com/architect9331/MaaPetit/issues)

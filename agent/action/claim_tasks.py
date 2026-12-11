@@ -23,6 +23,8 @@ from maa.custom_action import CustomAction
 
 from account_state import load_account_state, save_account_state
 from claim_assist import (
+    ENCYCLOPEDIA_CAPSULE_ROI,
+    ENCYCLOPEDIA_MILESTONE_BAR_ROI,
     FOOTPRINTS_SCROLL_DURATION_MS,
     FOOTPRINTS_SCROLL_END,
     FOOTPRINTS_SCROLL_END_HOLD_MS,
@@ -33,6 +35,7 @@ from claim_assist import (
     FOOTPRINTS_SCROLL_WHEEL_STEPS,
     claim_encyclopedia_category_page,
     claim_encyclopedia_collection_value_page,
+    find_gift_badges_roi,
 )
 from client_config import parse_custom_param
 from daily.runtime import RESOURCE, Runtime
@@ -104,8 +107,6 @@ ENCYCLOPEDIA_MAIN_TARGETS: tuple[tuple[str, int, int], ...] = (
     ("当前收藏值", 147, 655),
 )
 ENCYCLOPEDIA_TOP_PILL_ROI = (340, 6, 600, 76)
-ENCYCLOPEDIA_MILESTONE_BAR_ROI = (280, 608, 940, 98)
-ENCYCLOPEDIA_CAPSULE_ROI = (50, 605, 280, 95)
 ENCYCLOPEDIA_CAPSULE_PT = (180, 656)
 ENCYCLOPEDIA_GROUP_GIFT_ROI = (1110, 82, 85, 535)
 ENCYCLOPEDIA_RETURN_PT = (1222, 40)
@@ -554,26 +555,7 @@ class ClaimBazaarDailyAction(CustomAction):
 
 
 def _find_gift_badges(frame: np.ndarray, tpl: np.ndarray | None, roi: tuple[int, int, int, int]) -> list[tuple[int, int]]:
-    if tpl is None:
-        return []
-    rx, ry, rw, rh = roi
-    crop = frame[ry : ry + rh, rx : rx + rw]
-    th, tw = tpl.shape[:2]
-    if crop.shape[0] < th or crop.shape[1] < tw:
-        return []
-    res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
-    ys, xs = np.where(res >= 0.78)
-    raw_hits = sorted(
-        ((float(res[y, x]), rx + int(x) + tw // 2, ry + int(y) + th // 2) for y, x in zip(ys, xs)),
-        reverse=True,
-    )
-    deduped: list[tuple[int, int]] = []
-    for _, px, py in raw_hits:
-        if all(abs(px - hx) > 16 or abs(py - hy) > 16 for hx, hy in deduped):
-            deduped.append((px, py))
-    # Prioritize sub-category badges (x < 102) before main-category badges (x >= 102).
-    deduped.sort(key=lambda pt: (0 if pt[0] < 102 else 1, pt[1]))
-    return deduped
+    return find_gift_badges_roi(frame, tpl, roi, threshold=0.78, prioritize_sub_x=102)
 
 
 def _has_orange_jump_btn(frame: np.ndarray, roi: tuple[int, int, int, int]) -> bool:
@@ -1259,25 +1241,7 @@ def _find_gift_badges_roi(
     threshold: float = 0.76,
 ) -> list[tuple[int, int]]:
     """Detect all orange gift badges in ROI, deduplicated and ordered left-to-right."""
-    if tpl is None:
-        return []
-    rx, ry, rw, rh = roi
-    crop = frame[ry : ry + rh, rx : rx + rw]
-    th, tw = tpl.shape[:2]
-    if crop.shape[0] < th or crop.shape[1] < tw:
-        return []
-    res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
-    ys, xs = np.where(res >= threshold)
-    raw_hits = sorted(
-        ((float(res[y, x]), rx + int(x) + tw // 2, ry + int(y) + th // 2) for y, x in zip(ys, xs)),
-        reverse=True,
-    )
-    deduped: list[tuple[int, int]] = []
-    for _, px, py in raw_hits:
-        if all(abs(px - hx) > 16 or abs(py - hy) > 16 for hx, hy in deduped):
-            deduped.append((px, py))
-    deduped.sort(key=lambda pt: (pt[0], pt[1]))
-    return deduped
+    return find_gift_badges_roi(frame, tpl, roi, threshold=threshold)
 
 
 def _encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:

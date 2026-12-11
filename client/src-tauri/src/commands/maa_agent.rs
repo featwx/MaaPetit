@@ -369,6 +369,68 @@ pub(crate) fn apply_macos_python_env(
     }
 }
 
+/// 判断 child_exec 是否指向 Windows 便携包内置 Python（例如 `./python/python.exe`）。
+///
+/// 该路径只在 Windows 发布包中存在；Linux/macOS 上需要解析到本机解释器。
+#[cfg(not(windows))]
+fn is_windows_bundled_python_exec(child_exec: &str) -> bool {
+    if !matches!(classify_child_exec(child_exec), ChildExecKind::RelativePath) {
+        return false;
+    }
+    let Some(name) = Path::new(child_exec).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("python") && lower.ends_with(".exe")
+}
+
+#[cfg(not(windows))]
+fn resolve_agent_exec_path_with_env(
+    child_exec: &str,
+    cwd: &str,
+    env_python: Option<&str>,
+) -> PathBuf {
+    let resolved = resolve_child_exec_path(child_exec, cwd);
+    if !is_windows_bundled_python_exec(child_exec) || resolved.is_file() {
+        return resolved;
+    }
+    if let Some(value) = env_python.map(str::trim).filter(|value| !value.is_empty()) {
+        return resolve_child_exec_path(value, cwd);
+    }
+    let root = Path::new(cwd);
+    for candidate in [
+        "python/bin/python3",
+        "python/bin/python",
+        ".venv/bin/python3",
+        "venv/bin/python3",
+    ] {
+        let path = root.join(candidate);
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from("python3")
+}
+
+/// 解析 Agent 子进程实际使用的解释器。
+///
+/// Windows 保持 `resolve_child_exec_path` 原语义；其它平台在 `child_exec` 指向
+/// Windows 便携包内置 Python 且该路径不存在时，依次回退到：
+/// `MAAPETIT_PYTHON` → `cwd/python/bin/python3` → `cwd/python/bin/python`
+/// → `cwd/.venv/bin/python3` → `cwd/venv/bin/python3` → PATH 中的 `python3`。
+/// 自定义路径与裸命令保持原样透传。
+#[cfg(not(windows))]
+fn resolve_agent_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
+    let env_python = std::env::var("MAAPETIT_PYTHON").ok();
+    resolve_agent_exec_path_with_env(child_exec, cwd, env_python.as_deref())
+}
+
+/// Windows 上 `child_exec` 已经是正确入口，不做跨平台回退。
+#[cfg(windows)]
+fn resolve_agent_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
+    resolve_child_exec_path(child_exec, cwd)
+}
+
 /// Windows Application Control policy rejection (Smart App Control).
 ///
 /// `CreateProcess` returns this when an executable is blocked as untrusted.
@@ -683,19 +745,29 @@ async fn start_single_agent(
 
     // 将整个启动过程移入 spawn_blocking，避免阻塞 async runtime 线程
     tauri::async_runtime::spawn_blocking(move || {
-        let mut client = if tcp_compat_mode {
-            debug!("[agent#{}] Creating TCP agent client...", agent_index);
-            AgentClient::create_tcp(0).or_else(|e| {
-                warn!(
-                    "[agent#{}] TCP compat mode requested but failed: {}, falling back to default (IPC)",
-                    agent_index, e
-                );
-                AgentClient::new(None)
-            }).map_err(|e| e.to_string())?
-        } else {
-            debug!("[agent#{}] Creating default agent client...", agent_index);
-            AgentClient::new(None).map_err(|e| e.to_string())?
+        let create_client = || -> Result<AgentClient, String> {
+            if tcp_compat_mode {
+                debug!("[agent#{}] Creating TCP agent client...", agent_index);
+                AgentClient::create_tcp(0).or_else(|e| {
+                    warn!(
+                        "[agent#{}] TCP compat mode requested but failed: {}, falling back to default (IPC)",
+                        agent_index, e
+                    );
+                    AgentClient::new(None)
+                }).map_err(|e| e.to_string())
+            } else {
+                debug!("[agent#{}] Creating default agent client...", agent_index);
+                AgentClient::new(None).map_err(|e| e.to_string())
+            }
         };
+        // MaaAgentClient 动态库缺失时 FFI shim 会 panic；转换为可读错误而不是终止进程。
+        let mut client = std::panic::catch_unwind(std::panic::AssertUnwindSafe(create_client))
+            .map_err(|_| {
+                format!(
+                    "启动任务失败：Agent 客户端不可用，请确认 MaaFramework 动态库（libMaaAgentClient）及其依赖完整（agent #{}）。",
+                    agent_index
+                )
+            })??;
 
         if let Err(e) = client.bind(resource.clone()) {
             warn!("[agent#{}] Failed to bind resource: {}", agent_index, e);
@@ -719,7 +791,7 @@ async fn start_single_agent(
             ));
         }
 
-        let exec_path = resolve_child_exec_path(child_exec, &cwd);
+        let exec_path = resolve_agent_exec_path(child_exec, &cwd);
 
         // 内置 Python 缺依赖 DLL 时，CreateProcess 会“成功”但子进程立刻退出且零输出，
         // 后续 socket 握手只能无限等待。这里先探活一次，把「不可用」变成可读错误。
@@ -990,6 +1062,7 @@ pub async fn start_tasks_impl(
     reset_state: bool,
     controller_info: Option<ControllerInfo>,
 ) -> Result<Vec<i64>, String> {
+    let _task_start = super::update::reserve_task_start(maa_state)?;
     info!("start_tasks_impl called");
 
     info!("instance_id: {}", instance_id);
@@ -1575,6 +1648,70 @@ mod agent_runtime_tests {
         assert!(is_python_executable(Path::new("./python/PYTHON.EXE")));
         assert!(!is_python_executable(Path::new("./python/python3.dll")));
         assert!(!is_python_executable(Path::new("./node/node.exe")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_bundled_windows_python_to_unix_interpreter() {
+        use std::fs;
+
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let unique = format!(
+            "maapetit-agent-exec-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        );
+        let guard = TempDirGuard(std::env::temp_dir().join(unique));
+        let cwd = &guard.0;
+        fs::create_dir_all(cwd.join(".venv/bin")).unwrap();
+        let venv_python = cwd.join(".venv/bin/python3");
+        fs::write(&venv_python, b"").unwrap();
+        let cwd_str = cwd.to_str().unwrap();
+
+        let venv = resolve_agent_exec_path_with_env("./python/python.exe", cwd_str, None);
+        assert_eq!(venv, venv_python);
+        assert_eq!(
+            resolve_agent_exec_path_with_env("./python/python.exe", cwd_str, Some("   \t ")),
+            venv_python
+        );
+        assert_eq!(
+            resolve_agent_exec_path_with_env("python3.12", cwd_str, None),
+            PathBuf::from("python3.12")
+        );
+        assert_eq!(
+            resolve_agent_exec_path_with_env("/opt/python/bin/python3", cwd_str, None),
+            PathBuf::from("/opt/python/bin/python3")
+        );
+        assert_eq!(
+            resolve_agent_exec_path_with_env(
+                "./python/python.exe",
+                cwd.join("missing").to_str().unwrap(),
+                None
+            ),
+            PathBuf::from("python3")
+        );
+        assert_eq!(
+            resolve_agent_exec_path_with_env(
+                "./python/python.exe",
+                cwd_str,
+                Some(" /custom/venv/bin/python ")
+            ),
+            PathBuf::from("/custom/venv/bin/python")
+        );
+        assert_eq!(
+            resolve_agent_exec_path_with_env(
+                "./python/python.exe",
+                cwd_str,
+                Some("./.venv/bin/python3")
+            ),
+            venv_python
+        );
     }
 
     #[cfg(unix)]

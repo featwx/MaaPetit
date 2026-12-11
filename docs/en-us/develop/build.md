@@ -10,14 +10,16 @@ This guide covers setting up a Windows x64 build machine, compiling the Tauri de
 - **Rust**: `1.99.0` on the `x86_64-pc-windows-msvc` toolchain (pinned in `rust-toolchain.toml`). Cargo builds use `client/src-tauri/Cargo.lock` with `--locked`. If a project-local toolchain exists at `.build/cargo/bin/cargo.exe`, `scripts/build.ps1` uses `.build/cargo` and `.build/rustup` temporarily without mutating your system `PATH`.
 - **Visual Studio C++ Tools**: Visual Studio 2022 or Build Tools for Visual Studio 2022 with the **Desktop development with C++** workload and Windows 10/11 SDK installed.
   - Note: The HDR D3D11 Compute Shader (`client/src-tauri/src/hdr/hdr_tonemap.hlsl`, `cs_5_0`) is compiled at runtime by dynamically loading Windows' built-in `d3dcompiler_47.dll`. Build hosts do **not** need external `fxc.exe` or `dxc.exe` binaries on `PATH`, and no shader-compiler crates are added to `Cargo.lock`.
-- **Python**: Python `3.11` or newer on the build host (standard library only). The packaged release downloads and embeds standalone CPython `3.12.10`.
+- **Python & uv**: [uv](https://docs.astral.sh/uv/) (automatically provisions CPython `3.12.10` from `.python-version` and installs locked wheels from `uv.lock`), or Python `>= 3.11` with `uv` on `PATH` when assembling runtimes. The packaged release embeds standalone CPython `3.12.10`.
 - **Shell & Network**: PowerShell (`pwsh` 7+ or Windows PowerShell) and HTTPS access to `npmjs.org`, `crates.io`, `pypi.org` (`files.pythonhosted.org`), `python.org`, and `github.com`.
 
-## Linux Development Run (Phase 1)
+## Linux Development & Runtime (Experimental)
 
-Phase 1 only covers compiling and launching the desktop client (Tauri 2 + WebKitGTK) on Linux: the main window, reading/writing `interface.json` and configuration, the offline workbenches, and window/tray behavior. Linux controllers and cross-platform Python Agent support belong to Phase 2; the frontend filters `interface.json`'s `petit_windows` by backend OS, so on Linux the connection panel has no usable controller and starting tasks does not work either.
+Linux supports compiling and running the Tauri 2 (`WebKitGTK`) desktop client, connecting Linux controllers, and executing Python Agent tasks. Linux release archives and CI packaging are not yet generated, and `scripts/build.ps1` for Windows remains unchanged.
 
 ### System dependencies
+
+Build-time dependencies (Tauri / WebKitGTK):
 
 Fedora:
 
@@ -40,26 +42,37 @@ Arch:
 sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 librsvg openssl libsoup3 base-devel
 ```
 
-- Rust `1.99.0` is pinned by the root `rust-toolchain.toml`; the first `cargo` invocation also installs the Windows target listed under `targets`, which is expected.
-- Node.js `24.13.0` (`.node-version`) and pnpm `10.28.0` (`packageManager` in `client/package.json`). `scripts/linux-dev.sh` installs pnpm into `.build/build-tools/` without touching your global environment; other Node versions work for local debugging, but release builds must use the pinned version.
-- MaaFramework `5.14.2` Linux x86_64:
+Runtime dependencies and tools:
+
+- **Linux controller libraries**: PipeWire (`libpipewire-0.3`), `libei` (Gamescope input), and `dbus` (`xdg-desktop-portal` ScreenCast). For `Portal + UInput`, the current user also needs read/write access to `/dev/uinput`.
+- **Rust**: `1.99.0` pinned by root `rust-toolchain.toml`; the first `cargo` invocation also installs the Windows target listed under `targets`, which is expected.
+- **Node.js / pnpm**: Node.js `24.13.0` (`.node-version`) and pnpm `10.28.0` (`packageManager` in `client/package.json`). `scripts/linux-dev.sh` installs pnpm into `.build/build-tools/` without touching your global environment; other Node versions work for local debugging, but release builds must use the pinned version.
+- **Python runtime (recommended: `uv`)**: Run `uv sync` at the repository root to create `.venv/` with CPython `3.12.10` (`.python-version`) and locked dependencies (`uv.lock`).
+- **MaaFramework `5.14.2` Linux x86_64**:
   `https://github.com/MaaXYZ/MaaFramework/releases/download/v5.14.2/MAA-linux-x86_64-v5.14.2.zip`
   SHA-256: `638d61b914861f9cb7b500fe3fcc3232f552421fe5f0f65d7e88352c929a7706`. Point `MAAFW_LINUX_DIR` at the directory you extracted it to.
 
 ### Commands
 
 ```bash
-# Compile check: frontend tsc/vite + Rust cargo check
+# 1. Provision Python 3.12 runtime (.venv/)
+uv sync
+
+# 2. Compile check: frontend tsc/vite + Rust cargo check
 scripts/linux-dev.sh check
 
-# Compile the debug client (client/src-tauri/target/debug/mxu, with embedded frontend dist)
+# 3. Compile the debug client (client/src-tauri/target/debug/mxu, with embedded frontend dist)
 scripts/linux-dev.sh build
 
-# Assemble the .build/linux-dev/ run directory and launch (picks newer of debug/release, or pass debug|release)
+# 4. Assemble .build/linux-dev/ and launch (picks newer of debug/release, or pass debug|release)
 MAAFW_LINUX_DIR=/path/to/MAA-linux-x86_64-v5.14.2 scripts/linux-dev.sh run
 ```
 
-`run` does not require Node.js or pnpm: it copies the selected client binary to `.build/linux-dev/mxu`, copies all `.so*` files from `libMaaFramework.so`'s directory (including `libMaaToolkit.so`, `libMaaAgentClient.so`, and runtime dependencies) into `.build/linux-dev/maafw/`, and symlinks the repository's `interface.json`, `options/`, `tasks/`, `resource/`, `agent/`, and `ai/`. Configuration and logs go to `.build/linux-dev/config/` and `.build/linux-dev/debug/`, so the repository root stays clean.
+`run` does not require Node.js or pnpm:
+
+- Copies the selected client binary to `.build/linux-dev/mxu`, copies all `.so*` files from `libMaaFramework.so`'s directory (including `libMaaToolkit.so`, `libMaaAgentClient.so`, `libMaaLinuxControlUnit.so`, `libonnxruntime.so.1`, and runtime dependencies) into `.build/linux-dev/maafw/`, and symlinks the repository's `interface.json`, `options/`, `tasks/`, `resource/`, `agent/`, and `ai/`.
+- Automatically exports `MAAFW_BINARY_PATH=.build/linux-dev/maafw`. When `MAAPETIT_PYTHON` is unset and `.venv/bin/python3` exists, it also exports `MAAPETIT_PYTHON` automatically (you can override it manually; otherwise the Rust host probes `cwd/python/bin/python3`, `.venv`, and `python3` on `PATH`).
+- Writes configuration and logs into `.build/linux-dev/config/` and `.build/linux-dev/debug/`, keeping the repository root clean.
 
 A release-grade Tauri build (without an installer) uses the same entry point as Windows:
 
@@ -70,16 +83,17 @@ pnpm --dir client install --frozen-lockfile
 pnpm --dir client run build:app
 ```
 
-The output is `client/src-tauri/target/release/mxu`. Phase 1 produces no Linux release package and does not change `scripts/build.ps1`.
+The output is `client/src-tauri/target/release/mxu`.
 
 ### Known limitations and troubleshooting
 
-- Linux controller entries and a cross-platform `agent.child_exec` belong to Phase 2; this build can open the UI on Linux but cannot connect to the game or start tasks.
+- No Linux release packages are produced yet; `Start Game` and `Close Game` remain Windows-only and are hidden in Linux task lists.
 - GNOME hides tray icons by default; install and enable the AppIndicator/KStatusNotifierItem extension. A failed tray init is only logged and does not affect the main window.
 - If WebKitGTK shows a blank window under Wayland, retry with `WEBKIT_DISABLE_DMABUF_RENDERER=1 MAAFW_LINUX_DIR=... scripts/linux-dev.sh run`.
 - If `libMaaFramework.so` is present on disk but fails to load (`dlopen`), verify the `MAAFW_LINUX_DIR` extraction is complete; the UI itself still opens. However, in release builds, if `libMaaFramework.so` is missing altogether, the install-integrity check displays a blocking modal.
 - A bare `cargo build --release` or `cargo build` still points the webview at the Vite dev server (the window shows `Could not connect to localhost:1420`); use `scripts/linux-dev.sh build` (which runs `tauri build --no-bundle --debug`) or `pnpm --dir client run build:app` (`tauri build --no-bundle`) for release builds.
-- Fedora 45 and newer ship OpenSSL 4.0, while `openssl-sys 0.9.111` (pulled in through `native-tls` and pinned by `Cargo.lock`) only supports up to OpenSSL 3.x, so `cargo check` aborts inside that dependency's build script. Build on a distribution with OpenSSL 3.x (Fedora 44 and Debian 13 are verified); bumping that dependency is left to Phase 2.
+- Fedora 45 and newer ship OpenSSL 4.0, while `openssl-sys 0.9.111` (pulled in through `native-tls` and pinned by `Cargo.lock`) only supports up to OpenSSL 3.x, so `cargo check` aborts inside that dependency's build script. Build on a distribution with OpenSSL 3.x (Fedora 44 and Debian 13 are verified), or adjust the local OpenSSL 3.x compatibility toolchain as needed.
+- For controller selection, wrapping Flatpak launchers in host `gamescope`, and Portal permissions, see [Connection, Display & HDR](../manual/connection.md#linux-gnome-wayland-connection--verification) and [FAQ & Troubleshooting](../manual/faq.md#linux-gnome-wayland-troubleshooting).
 
 ## Building From a Clean Checkout
 
@@ -93,7 +107,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 
 1. Verifies host Python `>= 3.11` and runs `python scripts/release.py check` (lockfiles, three-file client version parity, OCR model byte sizes and SHA-256 hashes, `interface.json` imports/locales, JSON syntax, Python `compile()` syntax, and GitHub `< 100 MiB` file limit).
 2. Verifies Node `v24.13.0`, bootstraps `pnpm@10.28.0` into `.build/build-tools/`, runs `pnpm install --frozen-lockfile`, and compiles the frontend (`client/dist`) plus Tauri release executable (`client/src-tauri/target/release/mxu.exe`) via `pnpm build:app`.
-3. Downloads CPython `3.12.10`, MaaFramework SDK `5.14.2`, and all pinned Windows x64 wheels into `.build/downloads/`, checking every SHA-256 digest against `build/runtime.lock.json`.
+3. Downloads CPython `3.12.10` and MaaFramework SDK `5.14.2` into `.build/downloads/` (SHA-256 verified against `build/runtime.lock.json`) and installs the 6 locked Windows x64 wheels into the embedded runtime via `uv export --frozen --no-default-groups` + `uv pip install --target --require-hashes`.
 4. Assembles a clean runtime staging tree, generates `maafw/integrity.json`, collects third-party npm and Cargo dependency licenses, and runs two isolated embedded-Python verification subprocesses (MaaFramework CPU bundle load + `agent/main.py` custom action/recognition registration).
 5. Emits release archives, optional installer and checksums under `artifacts/` (where `{version}` comes from `interface.json`):
    - `artifacts/MaaPetit-v{version}-win-x86_64.zip`: portable Windows x64 runtime package.
@@ -109,12 +123,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Action Package
 | `python scripts/release.py check` (or `-Action Check`) | Fast static check of manifests, lockfiles, three client versions, OCR hashes, JSON, and Python syntax |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Runtime` | Prepares and verifies a standalone runtime under `.build/runtime-<guid>/` without compiling the Rust/React client |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Build` | Compiles `client/dist` and `client/src-tauri/target/release/mxu.exe` without assembling release zip archives |
-| `pwsh -NoProfile -File scripts/build.ps1 -Action Local -Python F:/MaaPetit/python/python.exe` | Compiles the desktop client, backs up root `MaaPetit.exe`, replaces it with `mxu.exe`, and verifies SHA-256 |
+| `pwsh -NoProfile -File scripts/build.ps1 -Action Local` | Compiles the desktop client, backs up root `MaaPetit.exe`, replaces it with `mxu.exe`, and verifies SHA-256 |
 | `pwsh -NoProfile -File scripts/build.ps1 -Action Package` | Full client build + runtime assembly + `artifacts/` zip and checksum packaging |
 
 Optional parameters on `scripts/build.ps1`:
 
-- `-Python <path>`: explicit Python `>= 3.11` interpreter on the build host (for example an existing runtime's `python/python.exe`).
 - `-ClientCache <dir>` and `-SaveClientCache <dir>`: reuse or save prebuilt desktop client outputs (`scripts/release.py check-client-cache`) when `client/`, `.node-version`, and `rust-toolchain.toml` have not changed.
 - `-PnpmStore <dir>`: override pnpm's content-addressable store directory (used by CI caching under `.build/pnpm-store`).
 
@@ -134,21 +147,23 @@ When updating a local `MaaPetit.exe` at the repository root:
 
 ## Locked Runtime Dependencies & Models
 
-### `build/runtime.lock.json` & `requirements.lock`
+### `build/runtime.lock.json` & `uv.lock`
 
-`build/runtime.lock.json` locks the exact download URLs, versions, and SHA-256 hashes for Windows x64:
+`build/runtime.lock.json` stores only the SHA-256 digests for the two non-PyPI Windows x64 archives (their versions and URLs are derived from `.python-version` and `uv.lock`, avoiding duplicate version declarations):
 
-- **Embedded CPython**: `python-3.12.10-embed-amd64.zip` (`3.12.10`), configured with `python312._pth` enabling `Lib/site-packages` and `import site`.
-- **MaaFramework SDK**: `MAA-win-x86_64-v5.14.2.zip` (`5.14.2`), extracting `bin/*.dll` into `maafw/`, `share/MaaAgentBinary/*` into `maafw/MaaAgentBinary/`, and `LICENSE.md` to `licenses/MaaFramework-LGPL-3.0.md`.
-- **Python Wheels** (6 locked packages matching `requirements.txt` and `requirements.lock`):
-  - `maafw==5.14.2` (duplicate `maa/bin/` DLLs skipped in favor of `maafw/`)
-  - `MaaAgentBinary==1.0.1`
-  - `numpy==1.26.4`
-  - `opencv-python==4.10.0.84`
-  - `scipy==1.13.1`
-  - `StrEnum==0.4.15`
+- **Embedded CPython** (`python_embed_sha256`): `python-{version}-embed-amd64.zip` from `.python-version`, configured with `python312._pth` enabling `Lib/site-packages` and `import site`.
+- **MaaFramework SDK** (`maafw_sdk_sha256`): `MAA-win-x86_64-v{version}.zip` from `uv.lock`'s `maafw` package, extracting `bin/*.dll` into `maafw/`, `share/MaaAgentBinary/*` into `maafw/MaaAgentBinary/`, and `LICENSE.md` to `licenses/MaaFramework-LGPL-3.0.md`.
 
-`scripts/release.py` extracts verified `.whl` archives directly into `python/Lib/site-packages` with path-traversal checks (`extract_member()`), so the embedded Python runtime never installs or runs `pip`. During staging, `prepare()` also writes `maafw/integrity.json` (recording sizes and SHA-256 hashes of all `maafw/*.dll` files for client-side load-failure diagnostics) and copies `build/runtime.lock.json` to `runtime-manifest.json`.
+`pyproject.toml` and `uv.lock` are the single source of truth for Python dependencies (6 runtime packages under `[project].dependencies`; release/dev tools such as `pillow` stay isolated in `[dependency-groups]` and never enter the shipped runtime):
+
+- `maafw==5.14.2` (duplicate `maa/bin/` DLLs removed in favor of `maafw/`)
+- `MaaAgentBinary==1.0.1`
+- `numpy==1.26.4`
+- `opencv-python==4.10.0.84`
+- `scipy==1.13.1`
+- `StrEnum==0.4.15`
+
+`scripts/release.py` exports the locked runtime dependencies with `uv export --frozen --no-default-groups` and installs verified binary wheels directly into `python/Lib/site-packages` with `uv pip install --target --require-hashes --only-binary :all:`, so the embedded Python runtime never installs or runs `pip`. During staging, `prepare()` also writes `maafw/integrity.json` (recording sizes and SHA-256 hashes of all `maafw/*.dll` files for client-side load-failure diagnostics) and copies `build/runtime.lock.json` to `runtime-manifest.json`.
 
 ### `build/resource-models.lock.json`
 
@@ -162,7 +177,7 @@ OCR assets in `resource/model/ocr/` (`det.onnx`, `rec.onnx`, `keys.txt`, PP-OCRv
 
 ## Public Source Scope & Licensing
 
-`SOURCE_DIRS` (`agent`, `ai`, `client`, `resource`, `tasks`, `options`, `docs`, `build`, `scripts`, `tests`, `licenses`, `.github`) and `SOURCE_FILES` (`interface.json`, `.gitignore`, `.gitattributes`, `.node-version`, `rust-toolchain.toml`, `requirements.txt`, `requirements.lock`, `README.md`, `README.en.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE`, `LICENSE.md`) in `scripts/release.py` define the exact contents of `MaaPetit-v{version}-source.zip`.
+`SOURCE_DIRS` (`agent`, `ai`, `client`, `resource`, `tasks`, `options`, `docs`, `build`, `scripts`, `tests`, `licenses`, `.github`) and `SOURCE_FILES` (`interface.json`, `.gitignore`, `.gitattributes`, `.node-version`, `.python-version`, `rust-toolchain.toml`, `pyproject.toml`, `uv.lock`, `README.md`, `README.en.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE`, `LICENSE.md`) in `scripts/release.py` define the exact contents of `MaaPetit-v{version}-source.zip`.
 
 Personal local AI editor files (such as `AGENTS*.md`, `CLAUDE*.md`, `GEMINI*.md`, `.claude/`, `.cursor/`, `.codex/`, `.mcp.json`) are stripped automatically by `is_local_helper()`, while `ai/` (the published user MCP assistant) is preserved.
 

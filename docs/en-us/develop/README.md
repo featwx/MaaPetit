@@ -24,8 +24,9 @@ MaaPetit/
 ├── tasks/                  # Modular task & preset schemas imported by interface.json
 ├── tests/                  # Standard-library Python unittest suite (19 test modules)
 ├── interface.json          # ProjectInterface v2 root manifest
-├── requirements.txt        # Pinned Python runtime wheel versions
-└── requirements.lock       # Pinned wheel versions with SHA-256 hashes
+├── .python-version         # Pinned CPython version (3.12.10)
+├── pyproject.toml          # Python dependencies & dev/release dependency groups
+└── uv.lock                 # Cross-platform locked Python wheel hashes
 ```
 
 ## Pinned Toolchain & Runtime Versions
@@ -37,8 +38,9 @@ MaaPetit/
 | pnpm | `10.28.0` | `client/package.json` (`packageManager`) |
 | Rust (MSVC) | `1.99.0` | `rust-toolchain.toml` (`Cargo.lock`, `--locked`) |
 | C++ Toolchain | Visual Studio 2022 + Windows SDK | Desktop development with C++ workload |
-| Build-host Python | `>= 3.11` | Checked by `scripts/build.ps1` and `scripts/release.py` |
-| Embedded Python | `3.12.10` | `build/runtime.lock.json` |
+| Build-host Python | `3.12.10` (`>= 3.11`) | `.python-version` / managed by `uv` |
+| Embedded Python | `3.12.10` | `.python-version` & `build/runtime.lock.json` |
+| Python Runtime Wheels | 6 pinned packages | `pyproject.toml` & `uv.lock` |
 | MaaFramework SDK | `5.14.2` | `build/runtime.lock.json` |
 | OCR Models | PP-OCRv6 small | `build/resource-models.lock.json` |
 

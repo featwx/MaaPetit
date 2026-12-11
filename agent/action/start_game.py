@@ -74,7 +74,7 @@ def _is_hwnd_alive(runtime: Runtime) -> bool:
         from platform_macos import is_controller_window_alive
         return is_controller_window_alive(runtime.controller)
     if os.name != "nt":
-        return True
+        return bool(getattr(runtime.controller, "connected", True))
     try:
         info = runtime.controller.info
     except Exception:

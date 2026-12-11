@@ -4,7 +4,6 @@ import { AlertTriangle, RefreshCw, Settings, X } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { applyUpdateAndRestart, checkForUpdateNow, startUpdateDownload } from '@/services/silentUpdater';
-import { cancelDownload } from '@/services/updateService';
 import { DownloadProgressBar, InstallErrorAlert, useOpenUpdateSettings } from './UpdateInfoCard';
 import { ModalPortal } from './ui/Modal';
 
@@ -187,18 +186,6 @@ export function UpdatePanel({
                 onClose();
               }}
             />
-          )}
-
-          {downloadStatus === 'downloading' && (
-            <button
-              type="button"
-              onClick={() => {
-                void cancelDownload().then(() => useAppStore.getState().resetDownloadState());
-              }}
-              className="text-xs text-text-secondary hover:underline"
-            >
-              {t('common.cancel')}
-            </button>
           )}
 
           {!attention && (

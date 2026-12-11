@@ -62,7 +62,7 @@ ENCYCLOPEDIA_MAIN_TARGETS: tuple[tuple[str, int, int], ...] = (
 )
 ENCYCLOPEDIA_TOP_PILL_ROI = (340, 6, 600, 76)
 ENCYCLOPEDIA_MILESTONE_BAR_ROI = (280, 608, 940, 98)
-ENCYCLOPEDIA_CAPSULE_ROI = (50, 605, 280, 95)
+ENCYCLOPEDIA_CAPSULE_ROI = (50, 605, 315, 95)
 ENCYCLOPEDIA_CAPSULE_PT = (180, 656)
 ENCYCLOPEDIA_GROUP_GIFT_ROI = (1110, 82, 85, 535)
 # Full category content viewport (above bottom 收集度 capsule/bar at y>=608, covering both
@@ -92,10 +92,78 @@ REWARD_POPUP_TITLE_ROI = (480, 110, 320, 95)
 
 # Union ROI covering all Footprints and Encyclopedia orange gift badges in one pass.
 BADGE_SCAN_ROI = (10, 0, 1250, 706)
-_ORANGE_BADGE_LOWER = np.array([2, 130, 160], dtype=np.uint8)
+_ORANGE_BADGE_PRE_LOWER = np.array([2, 105, 145], dtype=np.uint8)
+_ORANGE_BADGE_PRE_UPPER = np.array([18, 255, 255], dtype=np.uint8)
+_ORANGE_BADGE_LOWER = np.array([2, 100, 145], dtype=np.uint8)
 _ORANGE_BADGE_UPPER = np.array([20, 255, 255], dtype=np.uint8)
 _ORANGE_JUMP_LOWER = np.array([3, 150, 180], dtype=np.uint8)
 _ORANGE_JUMP_UPPER = np.array([16, 255, 255], dtype=np.uint8)
+
+_BadgeCore = tuple[int, int, np.ndarray]
+_BadgeVariant = tuple[int, int, np.ndarray, np.ndarray, np.ndarray, int]
+_BADGE_MATCHER_CACHE: dict[
+    tuple[int, tuple[int, ...], int, int],
+    tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
+] = {}
+
+
+def _get_badge_matcher(
+    tpl: np.ndarray,
+) -> tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]]:
+    """Build cached corner-free core templates and circular-masked 16:9 / 16:10 badge variants.
+
+    `gift_badge.png` (20x20 BGR) has mint/charcoal background pixels in its four outer corners
+    and is calibrated at 16:9 (1.0 vertical scale). On 16:10 fullscreen (e.g. 2560x1600 captured
+    at 1152x720 and normalized to 1280x720, `vertical_scale = 0.9`) or over bright golden/cream
+    milestone bars and collapsed `收集度` capsules, unmasked 20x20 matching loses correlation
+    from both corner mismatch and vertical compression.
+    """
+    th, tw = tpl.shape[:2]
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    cached = _BADGE_MATCHER_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    mx = max(2, int(round(tw * 0.15)))
+    my = max(2, int(round(th * 0.15)))
+    core = np.ascontiguousarray(tpl[my : th - my, mx : tw - mx])
+    ch, cw = core.shape[:2]
+    cores: list[_BadgeCore] = []
+    seen_cores: set[tuple[int, int]] = set()
+    for sx, sy in ((1.0, 1.0), (1.0, 0.86), (0.86, 0.78)):
+        ncw = max(8, int(round(cw * sx)))
+        nch = max(8, int(round(ch * sy)))
+        if (ncw, nch) not in seen_cores:
+            seen_cores.add((ncw, nch))
+            c_img = core if (ncw, nch) == (cw, ch) else cv2.resize(core, (ncw, nch), interpolation=cv2.INTER_AREA)
+            cores.append((ncw, nch, np.ascontiguousarray(c_img)))
+
+    cx, cy = (tw - 1) / 2.0, (th - 1) / 2.0
+    radius = min(tw, th) * 0.44
+    yy, xx = np.mgrid[0:th, 0:tw]
+    base_mask = (((xx - cx) ** 2 + (yy - cy) ** 2) <= radius**2).astype(np.uint8) * 255
+    variants: list[_BadgeVariant] = []
+    seen_variants: set[tuple[int, int]] = set()
+    for base_scale in (0.85, 0.92, 1.00, 1.10):
+        for v_aspect in (1.0, 0.9):
+            nw = max(12, int(round(tw * base_scale)))
+            nh = max(12, int(round(th * base_scale * v_aspect)))
+            if (nw, nh) in seen_variants:
+                continue
+            seen_variants.add((nw, nh))
+            interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
+            t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
+            m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+            m_bool = m_s > 0
+            m_count = max(1, int(np.count_nonzero(m_bool)))
+            m3 = cv2.merge([m_s, m_s, m_s])
+            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+
+    built = (tuple(cores), tuple(variants))
+    if len(_BADGE_MATCHER_CACHE) >= 8:
+        _BADGE_MATCHER_CACHE.clear()
+    _BADGE_MATCHER_CACHE[key] = built
+    return built
 
 
 def _point_in_roi(pt: tuple[int, int], roi: tuple[int, int, int, int]) -> bool:
@@ -126,29 +194,106 @@ def find_gift_badges_roi(
     threshold: float = 0.76,
     prioritize_sub_x: int | None = None,
 ) -> list[tuple[int, int]]:
-    """Detect deduplicated orange gift badges inside `roi`."""
+    """Detect deduplicated orange gift badges inside `roi` across 16:9 and 16:10 aspect scales."""
     if frame is None or tpl is None or frame.ndim != 3:
         return []
     rx, ry, rw, rh = roi
-    if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+    if rw <= 0 or rh <= 0 or frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return []
     crop = frame[ry : ry + rh, rx : rx + rw]
     th, tw = tpl.shape[:2]
-    if crop.shape[0] < th or crop.shape[1] < tw:
+    min_h = max(12, int(round(th * 0.85 * 0.9))) if (tw >= 14 and th >= 14) else th
+    min_w = max(12, int(round(tw * 0.85))) if (tw >= 14 and th >= 14) else tw
+    if crop.shape[0] < min_h or crop.shape[1] < min_w:
         return []
-    # Fast half-res orange pre-filter: a 20x20 gift badge has ~203 orange px (~50 at 0.5x).
-    half = crop[::2, ::2]
-    hsv = cv2.cvtColor(half, cv2.COLOR_BGR2HSV)
-    if int(cv2.countNonZero(cv2.inRange(hsv, _ORANGE_BADGE_LOWER, _ORANGE_BADGE_UPPER))) < 14:
-        return []
-    res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
-    ys, xs = np.where(res >= threshold)
-    if ys.size == 0:
-        return []
-    raw_hits = sorted(
-        ((float(res[y, x]), rx + int(x) + tw // 2, ry + int(y) + th // 2) for y, x in zip(ys, xs)),
-        reverse=True,
-    )
+
+    if tw < 14 or th < 14:
+        res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
+        ys, xs = np.where(res >= threshold)
+        if ys.size == 0:
+            return []
+        raw_hits = sorted(
+            ((float(res[y, x]), rx + int(x) + tw // 2, ry + int(y) + th // 2) for y, x in zip(ys, xs)),
+            reverse=True,
+        )
+    else:
+        # Stage 1: fast half-res orange + white-bow density pre-filter (excludes golden progress stripes).
+        half = crop[::2, ::2]
+        hsv = cv2.cvtColor(half, cv2.COLOR_BGR2HSV)
+        omask = (cv2.inRange(hsv, _ORANGE_BADGE_PRE_LOWER, _ORANGE_BADGE_PRE_UPPER) > 0).astype(np.uint8)
+        if int(omask.sum()) < 8:
+            return []
+        odens = cv2.boxFilter(omask, cv2.CV_16U, (11, 11), normalize=False, borderType=cv2.BORDER_CONSTANT)
+        wmask = ((hsv[:, :, 1] <= 120) & (hsv[:, :, 2] >= 165)).astype(np.uint8)
+        wdens = cv2.boxFilter(wmask, cv2.CV_16U, (9, 9), normalize=False, borderType=cv2.BORDER_CONSTANT)
+        cand_mask = ((odens >= 8) & (wdens >= 3)).astype(np.uint8)
+        num, _, stats, _ = cv2.connectedComponentsWithStats(cand_mask, connectivity=8)
+        if num <= 1:
+            return []
+
+        cores, variants = _get_badge_matcher(tpl)
+        crop_h, crop_w = crop.shape[:2]
+        coarse_thresh = max(0.50, threshold - 0.24)
+        seed_hits: list[tuple[float, int, int]] = []
+        for idx in range(1, num):
+            hx, hy, hw, hh, _ = stats[idx]
+            x0 = max(0, int(hx) * 2 - 14)
+            y0 = max(0, int(hy) * 2 - 14)
+            x1 = min(crop_w, int(hx + hw) * 2 + 16)
+            y1 = min(crop_h, int(hy + hh) * 2 + 16)
+            sub = crop[y0:y1, x0:x1]
+            for cw, ch, c_tpl in cores:
+                if sub.shape[0] < ch or sub.shape[1] < cw:
+                    continue
+                res = cv2.matchTemplate(sub, c_tpl, cv2.TM_CCOEFF_NORMED)
+                ys, xs = np.where(res >= coarse_thresh)
+                for y, x in zip(ys, xs):
+                    seed_hits.append((float(res[y, x]), x0 + int(x) + cw // 2, y0 + int(y) + ch // 2))
+        if not seed_hits:
+            return []
+        seed_hits.sort(reverse=True)
+        seeds: list[tuple[int, int]] = []
+        for _, sx, sy in seed_hits:
+            if all(abs(sx - px) > 12 or abs(sy - py) > 12 for px, py in seeds):
+                seeds.append((sx, sy))
+
+        # Stage 2: exact circular-masked match + masked orange/white-bow check on tight candidate windows.
+        raw_hits = []
+        for sx, sy in seeds:
+            x0 = max(0, sx - 15)
+            y0 = max(0, sy - 15)
+            x1 = min(crop_w, sx + 16)
+            y1 = min(crop_h, sy + 16)
+            sub = crop[y0:y1, x0:x1]
+            best_sc = -1.0
+            best_pt: tuple[int, int] | None = None
+            for vw, vh, t_s, m3, m_bool, m_count in variants:
+                if sub.shape[0] < vh or sub.shape[1] < vw:
+                    continue
+                res = cv2.matchTemplate(sub, t_s, cv2.TM_CCOEFF_NORMED, mask=m3)
+                res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+                _, mv, _, ml = cv2.minMaxLoc(res)
+                if mv < threshold or mv <= best_sc:
+                    continue
+                bx, by = int(ml[0]), int(ml[1])
+                patch = sub[by : by + vh, bx : bx + vw]
+                phsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                p_orange = int(
+                    np.count_nonzero(cv2.inRange(phsv, _ORANGE_BADGE_LOWER, _ORANGE_BADGE_UPPER)[m_bool])
+                )
+                if p_orange < m_count * 0.18:
+                    continue
+                p_white = int(np.count_nonzero(((phsv[:, :, 1] <= 120) & (phsv[:, :, 2] >= 165))[m_bool]))
+                if p_white < max(8, int(m_count * 0.10)):
+                    continue
+                best_sc = float(mv)
+                best_pt = (rx + x0 + bx + vw // 2, ry + y0 + by + vh // 2)
+            if best_pt is not None:
+                raw_hits.append((best_sc, best_pt[0], best_pt[1]))
+        if not raw_hits:
+            return []
+        raw_hits.sort(reverse=True)
+
     deduped: list[tuple[int, int]] = []
     for _, px, py in raw_hits:
         if all(abs(px - hx) > 16 or abs(py - hy) > 16 for hx, hy in deduped):
@@ -933,6 +1078,7 @@ def claim_encyclopedia_category_page(
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+    sleep_fn: Callable[[float], bool] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> int:
     cap = capture_fn or runtime.capture
@@ -945,12 +1091,18 @@ def claim_encyclopedia_category_page(
             x1, y1, x2, y2, duration_ms=dur, end_hold_ms=FOOTPRINTS_SCROLL_END_HOLD_MS, post_delay=d
         )
     )
+    slp = sleep_fn or (
+        (lambda s: (runtime.sleep(s), True)[1]) if hasattr(runtime, "sleep") else (lambda _s: True)
+    )
     stopped = is_stopped or (lambda: runtime.stopped)
 
     claimed = 0
     tried_tabs: list[int] = []
     tried_content_badges: list[tuple[int, int]] = []
+    bar_badge_attempts: dict[tuple[int, int], int] = {}
     expanded_bar_this_tab = False
+    bar_settle_polls_left = 0
+    prev_bar_frame: np.ndarray | None = None
     scroll_steps = 0
     last_scroll_frame: np.ndarray | None = None
 
@@ -970,18 +1122,49 @@ def claim_encyclopedia_category_page(
         bar_expanded = is_encyclopedia_bar_expanded(frame)
         if bar_expanded:
             bar_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76)
-            if bar_badges:
-                bx, by = bar_badges[0]
+            untried_bar = next(
+                (pt for pt in bar_badges if bar_badge_attempts.get((pt[0] // 16, pt[1] // 16), 0) < 2),
+                None,
+            )
+            if untried_bar is not None:
+                bar_settle_polls_left = 0
+                prev_bar_frame = None
+                bx, by = untried_bar
+                bucket = (bx // 16, by // 16)
+                attempt = bar_badge_attempts.get(bucket, 0) + 1
+                bar_badge_attempts[bucket] = attempt
                 clk(max(80, bx - 24), min(690, by + 20), 0.8)
-                dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
-                claimed += 1
+                dismissed = dismiss_encyclopedia_reward(runtime, capture_fn=cap, click_fn=clk, is_stopped=stopped)
+                if dismissed:
+                    bar_badge_attempts.pop(bucket, None)
+                    claimed += 1
+                elif attempt == 1:
+                    claimed += 1
                 continue
+            if bar_settle_polls_left > 0 and frame_changed(
+                prev_bar_frame, frame, ENCYCLOPEDIA_MILESTONE_BAR_ROI
+            ):
+                prev_bar_frame = frame
+                bar_settle_polls_left -= 1
+                if slp(0.25) is False:
+                    break
+                continue
+            bar_settle_polls_left = 0
+            prev_bar_frame = None
         else:
+            if bar_settle_polls_left > 0:
+                prev_bar_frame = frame
+                bar_settle_polls_left -= 1
+                if slp(0.25) is False:
+                    break
+                continue
             # Only expand the collapsed bottom-left 收集度 capsule immediately when the capsule
             # itself displays an orange gift badge (avoids needlessly expanding an empty tab).
             capsule_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76)
             if capsule_badges:
                 expanded_bar_this_tab = True
+                bar_settle_polls_left = 2
+                prev_bar_frame = frame
                 clk(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
@@ -1044,6 +1227,8 @@ def claim_encyclopedia_category_page(
                 and runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
             ):
                 expanded_bar_this_tab = True
+                bar_settle_polls_left = 2
+                prev_bar_frame = frame
                 clk(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
@@ -1077,7 +1262,10 @@ def claim_encyclopedia_category_page(
         if next_tab is not None:
             tried_tabs.append(next_tab[0])
             tried_content_badges.clear()
+            bar_badge_attempts.clear()
             expanded_bar_this_tab = False
+            bar_settle_polls_left = 0
+            prev_bar_frame = None
             scroll_steps = 0
             last_scroll_frame = None
             clk(next_tab[0], next_tab[1], 0.85)
@@ -1163,6 +1351,7 @@ def claim_encyclopedia_main_page(
                 click_fn=clk,
                 scroll_fn=scroll_fn,
                 swipe_fn=swipe_fn,
+                sleep_fn=sleep_fn,
                 is_stopped=stopped,
             )
     return claimed

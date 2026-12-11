@@ -15,6 +15,9 @@
 //! - 节点是否上报由 PI v2.9.1 的 `focus.trace` 决定：失败节点默认报，其余消息需显式开启。
 //! - 外层 SavedTask 终态失败时再产生一条可聚类的 Error Event，并可附任务级诊断证据。
 
+mod hardware;
+mod lifecycle;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -26,6 +29,8 @@ use sentry::protocol::SpanStatus;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use self::hardware::{cached_hardware, HardwareInfo};
+use self::lifecycle::Lifecycle;
 use super::task_diagnostics::{
     self, DiagnosticLogs, ImageBundle, ImageBundleError, RouteTelemetryStart, TaskEvidenceStart,
 };
@@ -37,6 +42,7 @@ use super::AppConfigState;
 static TELEMETRY_GUARD: Mutex<Option<sentry::ClientInitGuard>> = Mutex::new(None);
 /// 最近一次初始化配置，供运行时重新开启使用。
 static TELEMETRY_CONFIG: Mutex<Option<TelemetryInitConfig>> = Mutex::new(None);
+static LIFECYCLE: Lifecycle = Lifecycle::new();
 /// 错误与运行诊断开关（崩溃、任务 Span、失败事件与截图）。
 static DIAGNOSTICS_ENABLED: AtomicBool = AtomicBool::new(true);
 /// 每次用户切换错误诊断开关时递增，用于在途外部截图上传立即取消。
@@ -283,15 +289,6 @@ pub struct TaskMeta {
     pub options: BTreeMap<String, String>,
 }
 
-/// 主机硬件摘要。
-struct HardwareInfo {
-    cpu: String,
-    cpu_cores: u32,
-    memory_total_mb: u64,
-    gpu: String,
-    os: String,
-}
-
 const fn default_sample_rate() -> f32 {
     1.0
 }
@@ -300,16 +297,12 @@ const fn default_true() -> bool {
     true
 }
 
-fn any_telemetry_enabled(config: &TelemetryInitConfig) -> bool {
-    config.enabled || config.route_telemetry_enabled
-}
-
-fn sync_feature_flags(config: &TelemetryInitConfig) {
-    let prev = DIAGNOSTICS_ENABLED.swap(config.enabled, Ordering::SeqCst);
-    if prev != config.enabled {
+fn sync_feature_flags(enabled: bool, route_enabled: bool) {
+    let prev = DIAGNOSTICS_ENABLED.swap(enabled, Ordering::SeqCst);
+    if prev != enabled {
         DIAGNOSTICS_CONSENT_EPOCH.fetch_add(1, Ordering::SeqCst);
     }
-    ROUTE_TELEMETRY_ENABLED.store(config.route_telemetry_enabled, Ordering::SeqCst);
+    ROUTE_TELEMETRY_ENABLED.store(route_enabled, Ordering::SeqCst);
 }
 
 fn pending_failure_workers() -> &'static PendingFailureWorkers {
@@ -369,7 +362,7 @@ pub fn capture_library_load_failure(
 /// 启动期初始化，在 Tauri `setup()` 中调用（interface / config 加载之后）。
 ///
 /// 相比等前端 `telemetry_init`，这里能覆盖 WebView2 缺失、interface 解析失败等
-/// 启动即崩的场景；同时 Session 会挂在主线程 hub 上，退出时才能正确收尾。
+/// 启动即崩的场景。启动与设置开关均使用进程级 Hub，退出时在同一个 Hub 上结束 Session。
 pub fn init_at_startup(app_config: &AppConfigState) {
     // 无论是否启用都记录：用户反馈问题时可凭这行在 Sentry 后台按 user.id 定位
     log::info!(
@@ -387,15 +380,9 @@ pub fn init_at_startup(app_config: &AppConfigState) {
         return;
     }
 
-    sync_feature_flags(&config);
-    cache_config(config.clone());
-
-    if !any_telemetry_enabled(&config) || config.dsn.trim().is_empty() {
-        log::info!("[telemetry] 用户未开启，跳过初始化");
-        return;
+    if let Some(sequence) = publish_config(config) {
+        reconcile_telemetry(sequence);
     }
-
-    do_init(&config);
 }
 
 /// 从已加载的 interface + config 组装初始化参数；未声明 DSN 时返回 None。
@@ -519,80 +506,67 @@ fn is_debug_version(version: &str) -> bool {
     false
 }
 
-/// 缓存初始化参数，供运行时开关复用。
-fn cache_config(config: TelemetryInitConfig) {
-    if let Ok(mut slot) = TELEMETRY_CONFIG.lock() {
-        *slot = Some(config);
-    }
+fn publish_config(config: TelemetryInitConfig) -> Option<u64> {
+    LIFECYCLE.request(|| {
+        sync_feature_flags(config.enabled, config.route_telemetry_enabled);
+        *TELEMETRY_CONFIG.lock().unwrap() = Some(config);
+    })
 }
 
 /// 前端校正遥测配置；启动期已初始化时仅更新缓存与开关，不重复建客户端。
 #[tauri::command]
-pub fn telemetry_init(config: TelemetryInitConfig) {
-    // 二次 sentry::init 会建出第二个 client 与第二条 Session，因此这里只做校正
-    if is_active() {
-        sync_feature_flags(&config);
-        let should_keep = any_telemetry_enabled(&config);
-        cache_config(config);
-        if !should_keep {
-            shutdown_telemetry_client();
-        }
-        return;
+pub async fn telemetry_init(config: TelemetryInitConfig) {
+    if let Some(sequence) = publish_config(config) {
+        reconcile_in_background(sequence).await;
     }
-
-    // 兜底：启动期初始化未成功（如 interface.json 读不到）时允许迟到初始化，
-    // 闸门与启动期共用，避免调试版从这条路绕过
-    if is_blocked_by_build(&config.app_version) {
-        log::info!("[telemetry] 调试 / 开发版本，跳过初始化（MXU_TELEMETRY_FORCE=1 可放行）");
-        return;
-    }
-
-    sync_feature_flags(&config);
-    cache_config(config.clone());
-
-    if !any_telemetry_enabled(&config) || config.dsn.trim().is_empty() {
-        log::info!("[telemetry] 未启用或缺少 DSN，跳过初始化");
-        return;
-    }
-
-    do_init(&config);
 }
 
 /// 运行时切换遥测子开关（错误与运行诊断 / 路线与坐标调优）。
 #[tauri::command]
-pub fn telemetry_set_enabled(enabled: bool, route_telemetry_enabled: Option<bool>) {
-    let mut cached = TELEMETRY_CONFIG.lock().ok().and_then(|c| c.clone());
-    let route_enabled = route_telemetry_enabled.unwrap_or_else(|| {
-        cached
-            .as_ref()
-            .map(|c| c.route_telemetry_enabled)
-            .unwrap_or(ROUTE_TELEMETRY_ENABLED.load(Ordering::Relaxed))
+pub async fn telemetry_set_enabled(enabled: bool, route_telemetry_enabled: Option<bool>) {
+    let sequence = LIFECYCLE.request(|| {
+        let route_enabled = route_telemetry_enabled
+            .unwrap_or_else(|| ROUTE_TELEMETRY_ENABLED.load(Ordering::SeqCst));
+        sync_feature_flags(enabled, route_enabled);
+        if let Some(config) = TELEMETRY_CONFIG.lock().unwrap().as_mut() {
+            config.enabled = enabled;
+            config.route_telemetry_enabled = route_enabled;
+        }
     });
-    let prev = DIAGNOSTICS_ENABLED.swap(enabled, Ordering::SeqCst);
-    if prev != enabled {
-        DIAGNOSTICS_CONSENT_EPOCH.fetch_add(1, Ordering::SeqCst);
+    if let Some(sequence) = sequence {
+        reconcile_in_background(sequence).await;
     }
-    ROUTE_TELEMETRY_ENABLED.store(route_enabled, Ordering::SeqCst);
-    if let Some(cfg) = cached.as_mut() {
-        cfg.enabled = enabled;
-        cfg.route_telemetry_enabled = route_enabled;
-        cache_config(cfg.clone());
-    }
+}
 
-    if enabled || route_enabled {
-        // 已激活则无需重复初始化
-        if is_active() {
-            return;
-        }
-        if let Some(cfg) = cached {
-            if !cfg.dsn.trim().is_empty() && !is_blocked_by_build(&cfg.app_version) {
-                do_init(&cfg);
-            }
-        }
-        return;
+async fn reconcile_in_background(sequence: u64) {
+    if let Err(err) = tauri::async_runtime::spawn_blocking(move || reconcile_telemetry(sequence)).await
+    {
+        log::warn!("[telemetry] 无法更新客户端启停状态: {err}");
     }
+}
 
-    shutdown_telemetry_client();
+fn desired_telemetry_config() -> Option<TelemetryInitConfig> {
+    if !DIAGNOSTICS_ENABLED.load(Ordering::SeqCst)
+        && !ROUTE_TELEMETRY_ENABLED.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    TELEMETRY_CONFIG
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|config| !config.dsn.trim().is_empty() && !is_blocked_by_build(&config.app_version))
+        .cloned()
+}
+
+fn reconcile_telemetry(sequence: u64) {
+    LIFECYCLE.reconcile(sequence, desired_telemetry_config, is_active, |config| {
+        // Sentry 默认绑定当前线程的 Hub，后台启停仍需使用进程级 Hub。
+        sentry::Hub::run(sentry::Hub::main(), || match config {
+            Some(config) => do_init(&config),
+            None => shutdown_telemetry_client(),
+        });
+    });
 }
 
 fn shutdown_telemetry_client() {
@@ -602,14 +576,7 @@ fn shutdown_telemetry_client() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // 用户主动关闭后不得再发送排队中的事件或附件。
     pending_failure_workers().cancel_all();
-    // 先正常结束 Session，否则它会一直挂着并最终被判为 abnormal，拉低 crash-free 率
-    if is_active() {
-        sentry::end_session_with_status(sentry::protocol::SessionStatus::Exited);
-    }
-    // 关闭：丢弃守卫（close 会 flush 并使后续 capture 变为 no-op）
-    if let Ok(mut slot) = TELEMETRY_GUARD.lock() {
-        *slot = None;
-    }
+    close_telemetry_client();
     // 清理进行中的运行状态，避免悬挂事务
     if let Ok(mut runs) = RUNS.lock() {
         runs.clear();
@@ -620,10 +587,14 @@ fn shutdown_telemetry_client() {
 ///
 /// 由 `RunEvent::Exit` 调用。最小化到托盘不算退出，不在那里收尾。
 pub fn on_app_exit() {
-    if !is_active() {
-        return;
-    }
+    LIFECYCLE.exit(|| {
+        if is_active() {
+            sentry::Hub::run(sentry::Hub::main(), finish_telemetry_on_exit);
+        }
+    });
+}
 
+fn finish_telemetry_on_exit() {
     FAILURE_WORKERS_CLOSING.store(true, Ordering::SeqCst);
 
     // 退出时仍在跑的整批运行按取消收尾，避免整条 Transaction 丢失
@@ -642,7 +613,12 @@ pub fn on_app_exit() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Worker 超时后保留 Error Event，日志与截图证据会明确标记为不可用。发送锁保证后台线程
     // 无法在这里与 guard 释放交错，也不会产生重复事件。
-    let fallback_reports = workers.drain();
+    let fallback_reports = if is_diagnostics_active() {
+        workers.drain()
+    } else {
+        workers.cancel_all();
+        Vec::new()
+    };
     let fallback_count = fallback_reports.len();
     for report in fallback_reports {
         capture_failure_event(
@@ -657,17 +633,19 @@ pub fn on_app_exit() {
         );
     }
 
-    sentry::end_session_with_status(sentry::protocol::SessionStatus::Exited);
-
-    // 丢弃守卫触发 flush（上限为 shutdown_timeout）
-    if let Ok(mut slot) = TELEMETRY_GUARD.lock() {
-        *slot = None;
-    }
+    close_telemetry_client();
     log::info!(
         "[telemetry] 已结束 Session 并 flush workers_completed={} fallback_events={}",
         workers_completed,
         fallback_count
     );
+}
+
+fn close_telemetry_client() {
+    // 正常结束 Session，再丢弃守卫触发 flush（上限为 shutdown_timeout）。
+    sentry::end_session_with_status(sentry::protocol::SessionStatus::Exited);
+    let guard = TELEMETRY_GUARD.lock().unwrap().take();
+    drop(guard);
 }
 
 /// 实际执行 Sentry 初始化并配置 scope。
@@ -715,7 +693,7 @@ fn do_init(config: &TelemetryInitConfig) {
 
 /// 配置全局 scope：匿名用户、版本 tag、硬件 context。
 fn configure_scope(config: &TelemetryInitConfig) {
-    let hw = collect_hardware();
+    let hw = cached_hardware(collect_hardware);
 
     sentry::configure_scope(|scope| {
         scope.set_user(Some(sentry::User {
@@ -758,7 +736,11 @@ fn hashed_machine_id() -> String {
 
 /// 采集主机硬件摘要（CPU / 内存 / GPU / OS）。
 fn collect_hardware() -> HardwareInfo {
-    let sys = sysinfo::System::new_all();
+    let sys = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::new()
+            .with_cpu(sysinfo::CpuRefreshKind::new())
+            .with_memory(sysinfo::MemoryRefreshKind::new().with_ram()),
+    );
 
     let cpu = sys
         .cpus()

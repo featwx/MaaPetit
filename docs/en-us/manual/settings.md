@@ -50,7 +50,7 @@ Configure client shortcuts under **Settings -> Hotkeys**:
 
 ## Online Incremental Updates & Proxy
 
-Open **Settings -> Update** to check for releases on the `Stable` or `Beta` channel:
+MaaPetit keeps automatic updates always enabled: new releases are checked and downloaded automatically, then installed and restarted once no task or resident assist is running. Open **Settings -> Update** and switch between the **Stable** and **Beta** channels to control update frequency and stability:
 
 - **MirrorChyan CDN**: Enter an optional **MirrorChyan CDK** to download small incremental `.patch.zip` updates over MirrorChyan's accelerated CDN.
 - **GitHub & Custom Mirrors**: Without a CDK, free updates automatically race built-in mirror routes against direct GitHub downloads and pick the fastest link. You can also list your own prefixes under **Custom GitHub Mirrors (Optional)** (and optionally enable **Skip speed test and use custom mirrors only**). Official SHA-256 hash verification applies to every download regardless of route.

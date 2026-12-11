@@ -198,16 +198,16 @@ export default {
       "redownload": "Download update again",
       "retryInstall": "Retry installation",
       "recheck": "Check again",
-      "autoUpdate": "Automatic background updates",
-      "autoUpdateHint": "Check and download silently. Click the top bar arrow to apply and restart.",
+      "autoUpdate": "Automatic Updates (Always On)",
+      "autoUpdateHint": "Checks, downloads, and restarts automatically when idle. Switch between Stable and Beta below to control update frequency and stability.",
       "interval": "Check every",
       "minutes": "{{count}} minutes",
-      "listening": "Waiting for the next update check",
+      "listening": "Automatic updates are active for the selected channel",
       "downloading": "Downloading {{version}} in the background ({{percent}}%)",
-      "ready": "{{version}} is ready. Click to update and restart.",
-      "applying": "Applying update and restarting…",
+      "ready": "{{version}} is ready and will install and restart automatically when idle.",
+      "applying": "Installing update and restarting…",
       "failed": "Update failed. Click to retry or open settings.",
-      "busy": "Tasks are running. Stop them before applying the update.",
+      "busy": "Tasks are running. The update will install and restart automatically once idle.",
       "settings": "Open update settings",
       "updated": "Updated to {{version}}",
       "gotIt": "Got it",
@@ -778,6 +778,7 @@ export default {
     portal: 'Portal',
     uinputWidth: 'Width (px)',
     uinputHeight: 'Height (px)',
+    uinputSizeRequired: 'UInput needs the screen width and height in pixels (for example 1920 × 1080).',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS Window',
     macosPermissionsRequired:
@@ -848,7 +849,7 @@ export default {
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
     freeOpenSourceNotice:
-      '[Free & Open-Source Notice] MaaPetit is 100% free and open-source and is never sold by the authors. If you paid for it, request a refund and report the seller immediately! Repo: https://github.com/architect9331/MaaPetit · Official QQ Groups: 1131051992 / 1139251633',
+      '[Free & Open-Source Notice] MaaPetit is 100% free and open-source and is never sold by the authors. If you paid for it, request a refund and report the seller immediately! Repo: https://github.com/architect9331/MaaPetit · Official QQ Groups: 1131051992 / 1139251633 / 1129074063',
     // Log messages
     messages: {
       // Connection messages
@@ -923,7 +924,7 @@ export default {
     freeNoticeTitle: 'Free & Open-Source Statement',
     freeNoticeBody:
       'MaaPetit is 100% free and open-source. The authors never sell it on any marketplace or via paid activation keys. If you paid to obtain this software, please request a refund and report the seller immediately!',
-    freeNoticeChannels: 'Official QQ groups: 1131051992 / 1139251633 · Official repository:',
+    freeNoticeChannels: 'Official QQ groups: 1131051992 / 1139251633 / 1129074063 · Official repository:',
     freeNoticeMirrorNote:
       'Note: MirrorChyan is only an optional third-party high-speed download mirror. MaaPetit itself is completely free and unaffiliated with any reseller.',
   },
@@ -1502,6 +1503,11 @@ export default {
         shortLabel: 'Jump',
         hint: 'Presses Space automatically when the yellow jump prompt appears on the right',
       },
+      AssistAutoSprint: {
+        label: 'Auto-Sprint',
+        shortLabel: 'Sprint',
+        hint: 'While moving in the foreground, checks the bottom-right running icon and presses Shift to sprint',
+      },
       AssistAutoCatch: {
         label: 'Auto-Clamming',
         shortLabel: 'Clamming',
@@ -1567,7 +1573,7 @@ export default {
     freeNoticeBody:
       'MaaPetit is 100% free and open-source. The authors never sell it on any marketplace or via paid activation keys. If you paid to obtain this software, please request a refund and report the seller immediately!',
     freeNoticeChannels:
-      'Official repository: https://github.com/architect9331/MaaPetit · Official QQ groups: 1131051992 / 1139251633',
+      'Official repository: https://github.com/architect9331/MaaPetit · Official QQ groups: 1131051992 / 1139251633 / 1129074063',
     freeNoticeMirrorNote:
       'Note: MirrorChyan is only an optional third-party high-speed download mirror. MaaPetit itself is completely free and unaffiliated with any reseller.',
     disclaimerBody:

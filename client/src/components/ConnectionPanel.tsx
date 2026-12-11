@@ -29,6 +29,7 @@ import { computeResourcePaths } from '@/utils/resourcePath';
 import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
+  defaultUinputScreenSize,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
@@ -137,12 +138,14 @@ export function ConnectionPanel() {
   const [selectedGamescopeInstance, setSelectedGamescopeInstance] =
     useState<GamescopeInstance | null>(null);
   // uinput 输入的物理屏幕分辨率（宽/高）
-  const [uinputScreenWidth, setUinputScreenWidth] = useState<string>(
-    activeInstance?.savedDevice?.uinputScreenWidth?.toString() ?? '',
-  );
-  const [uinputScreenHeight, setUinputScreenHeight] = useState<string>(
-    activeInstance?.savedDevice?.uinputScreenHeight?.toString() ?? '',
-  );
+  const [uinputScreenWidth, setUinputScreenWidth] = useState<string>(() => {
+    const saved = activeInstance?.savedDevice?.uinputScreenWidth;
+    return saved?.toString() ?? defaultUinputScreenSize().width?.toString() ?? '';
+  });
+  const [uinputScreenHeight, setUinputScreenHeight] = useState<string>(() => {
+    const saved = activeInstance?.savedDevice?.uinputScreenHeight;
+    return saved?.toString() ?? defaultUinputScreenSize().height?.toString() ?? '';
+  });
   const [showDeviceDropdown, setShowDeviceDropdown] = useState(false);
   // PlayCover 地址从保存的配置初始化
   const [playcoverAddress, setPlaycoverAddress] = useState(
@@ -1154,6 +1157,9 @@ export function ConnectionPanel() {
 
       const parsedWidth = parseUinputDimension(uinputScreenWidth);
       const parsedHeight = parseUinputDimension(uinputScreenHeight);
+      if (isUinputInput && (!parsedWidth || !parsedHeight)) {
+        throw new Error(t('controller.uinputSizeRequired'));
+      }
 
       const config = buildLinuxControllerConfig(currentController, {
         wlrSocketPath: wlr ?? undefined,

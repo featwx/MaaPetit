@@ -61,3 +61,37 @@ Control what happens when you click into another window while tasks are running 
 
 > [!WARNING]
 > Tasks that require continuous foreground camera movement or character steering (3D Auto-Navigation, Galactic Bazaar Daily Social when departing from your home planet, and all Auto-Fishing modes) are marked **Foreground only** and skipped automatically while `Background Mode` is selected. Switch back to `Auto-Pause` or `Refocus Game` before running them.
+
+## Linux (GNOME Wayland) Connection & Verification
+
+On Linux, MaaPetit uses pure vision recognition and standard desktop protocols (PipeWire / `libei` / `/dev/uinput`) with no memory reading or process injection. After platform filtering, **Connection Settings** exposes two Linux controllers:
+
+### 1. Petit Planet Linux (Desktop Portal) (`petit_linux_portal`)
+
+Uses `xdg-desktop-portal` ScreenCast for PipeWire frame capture and `/dev/uinput` for mouse/keyboard input. It requires no nested compositor and works directly with community launchers such as `anime-games-launcher` on a native GNOME Wayland session.
+
+1. **Verify `/dev/uinput` permissions**: Ensure your user has read/write access to `/dev/uinput`; otherwise connection fails with a permission error.
+2. **Use fullscreen or borderless fullscreen**: `/dev/uinput` injects absolute coordinates across the entire monitor, so window borders or offsets shift clicks. Match **Settings -> Task Settings -> Runtime Behavior -> Game Display Profile** to your display (`16:9 Windowed (default)` or `16:10 Fullscreen`; e.g., `1920x1200` / `2560x1600` normalizes to `1152x720` and requires `16:10 Fullscreen`).
+3. **Share the entire monitor in the Portal dialog**: Enter your monitor's pixel width and height in **Connection Settings** (for example `1920 x 1080` or `2560 x 1600`), click refresh/connect, and choose **Entire Screen / Monitor** (not a single window) in GNOME's ScreenCast prompt so captured coordinates align 1:1 with `/dev/uinput`.
+4. **Keep the game focused while running**: Wayland does not allow external processes to query the global foreground window. Under `Portal + UInput`, switching away from the game will not auto-pause the task, and simulated input goes to whichever window is currently focused.
+
+### 2. Petit Planet Linux (Gamescope) (`petit_linux_gamescope`)
+
+Discovers Gamescope's PipeWire video node and `libei` EIS socket automatically—no `/dev/uinput` permissions needed, and input stays scoped inside the Gamescope session without stealing host focus.
+
+- If you launch the game through a **Flatpak** launcher (such as `moe.launcher.anime-games-launcher`), Flatpak sandboxing isolates `XDG_RUNTIME_DIR` and `pipewire-0`, so enabling Gamescope inside the Flatpak settings may prevent the host MaaPetit process from seeing `gamescope-*-ei`. Wrap the Flatpak launcher from the host shell instead:
+
+```bash
+gamescope -W 1280 -H 720 -w 1280 -h 720 --expose-wayland -- flatpak run moe.launcher.anime-games-launcher
+```
+
+- Once the game opens inside Gamescope, select **Petit Planet Linux (Gamescope)** in MaaPetit, click refresh, and pick the discovered `gamescope-0` instance.
+
+### Tested Matrix & Environment Coverage
+
+| Environment / Flow | Status | Notes |
+| --- | --- | --- |
+| **GNOME Wayland + `anime-games-launcher` (Flatpak) + `petit_linux_portal` (ScreenCast + `/dev/uinput`, 16:10 Fullscreen)** | **Live-verified** | Verified client launch/config persistence, Python Agent IPC handshake and native `libonnxruntime.so.1` inference, capture + OCR (including fish catch names), Coastal Patrol Auto-Fishing (3/3 cast-and-reel cycles with red-line release and 3D top-down aiming), Resident Assist (auto-reel, pickup, jump, beachcombing, bug catching), and Daily Claims (Mailbox, Event Center, Loomi Footprints, Encyclopedia) |
+| **`petit_linux_gamescope` (PipeWire + `libei`)** | **Discovery API verified; full game run pending** | Verified `maa_find_gamescope_instances` calls and unit tests; full in-game session verification pending |
+| **KDE Plasma / wlroots (Sway / Hyprland) / X11 / SteamOS / `TwintailLauncher` / Steam, Heroic & Lutris native Proton** | **Not live-tested** | Not yet verified on these desktop compositors or launcher setups |
+| **`Start Game` and `Close Game` on Linux** | **Unsupported (hidden by design)** | Rely on Windows launcher paths and Win32 window/process APIs; hidden from Linux task lists |

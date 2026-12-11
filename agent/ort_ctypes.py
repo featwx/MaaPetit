@@ -1,14 +1,16 @@
-"""Minimal zero-dependency ctypes wrapper around bundled `maafw/onnxruntime_maa.dll`.
+"""Minimal zero-dependency ctypes wrapper around MaaFramework's bundled ONNX Runtime.
 
-Reuses the ONNX Runtime shared library already shipped by MaaFramework so pure-CPU
-ONNX inference (`fish_det.onnx`, `coastal_seg.onnx`) runs natively on ORT CPU
-without adding the `onnxruntime` Python wheel or bloating the Windows package.
+Reuses the ONNX Runtime shared library already shipped by MaaFramework
+(`onnxruntime_maa.dll` on Windows, `libonnxruntime.so.1` or
+`libonnxruntime_maa.so` on Linux, dylibs on macOS) so pure-CPU ONNX inference
+(`fish_det.onnx`, `coastal_seg.onnx`) runs natively on ORT CPU without adding
+the `onnxruntime` Python wheel or bloating the package.
 
 Every C object allocated via the ONNX Runtime C API (`OrtSessionOptions`,
 `OrtSession`, `OrtValue`, `OrtTensorTypeAndShapeInfo`, allocator-owned names,
 `OrtStatus`) is deterministically released on both success and error paths.
-Callers can safely fall back to `cv2.dnn` whenever the DLL is absent, non-Windows,
-or fails initialization.
+Callers can safely fall back to `cv2.dnn` whenever the library is absent or
+fails initialization.
 """
 from __future__ import annotations
 
@@ -76,26 +78,36 @@ class OrtCtypesError(RuntimeError):
     """Raised when an ONNX Runtime C API call returns a non-NULL OrtStatus."""
 
 
+def _onnxruntime_library_names() -> tuple[str, ...]:
+    """Return platform-specific ONNX Runtime shared-library filenames."""
+    if os.name == "nt":
+        return ("onnxruntime_maa.dll",)
+    if sys.platform == "darwin":
+        return ("libonnxruntime_maa.dylib", "libonnxruntime.dylib")
+    # MaaFramework 5.14.2 Linux 包实际附带 libonnxruntime.so.1（导出 VERS_1.19.2）。
+    return ("libonnxruntime_maa.so", "libonnxruntime.so.1", "libonnxruntime.so")
+
+
 def find_onnxruntime_dll(explicit_path: str | Path | None = None) -> Path | None:
-    """Locate MaaFramework's bundled `onnxruntime_maa.dll` on Windows (or `.dylib` on macOS)."""
+    """Locate MaaFramework's bundled ONNX Runtime shared library."""
     if sys.platform == "darwin":
         from platform_macos import find_onnxruntime_dylib
         return find_onnxruntime_dylib(explicit_path)
-    if os.name != "nt":
-        return None
+    names = _onnxruntime_library_names()
     candidates: list[Path] = []
     if explicit_path is not None:
         candidates.append(Path(explicit_path))
     else:
+        directories: list[Path] = []
         env_dir = os.environ.get("MAAFW_BINARY_PATH")
         if env_dir:
-            candidates.append(Path(env_dir) / "onnxruntime_maa.dll")
+            directories.append(Path(env_dir))
         repo_root = Path(__file__).resolve().parents[1]
-        candidates.append(repo_root / "maafw" / "onnxruntime_maa.dll")
-        candidates.append(Path.cwd() / "maafw" / "onnxruntime_maa.dll")
+        directories.append(repo_root / "maafw")
+        directories.append(Path.cwd() / "maafw")
         try:
             py_parent_root = Path(sys.executable).resolve().parents[1]
-            candidates.append(py_parent_root / "maafw" / "onnxruntime_maa.dll")
+            directories.append(py_parent_root / "maafw")
         except Exception:
             pass
         try:
@@ -109,11 +121,14 @@ def find_onnxruntime_dll(explicit_path: str | Path | None = None) -> Path | None
             elif spec.submodule_search_locations:
                 maa_root = Path(next(iter(spec.submodule_search_locations))).resolve()
             if maa_root is not None:
-                candidates.append(maa_root / "bin" / "onnxruntime_maa.dll")
+                directories.append(maa_root / "bin")
+        for directory in directories:
+            candidates.extend(directory / name for name in names)
 
     seen: set[str] = set()
     for path in candidates:
-        key = str(path).lower()
+        # Windows 路径大小写不敏感；Linux/macOS 必须保持区分大小写的真实文件名。
+        key = str(path).lower() if os.name == "nt" else str(path)
         if key in seen:
             continue
         seen.add(key)
@@ -133,21 +148,16 @@ class _OrtRuntime:
     """Process-wide shared ONNX Runtime C API binding (`OrtEnv` + CPU `OrtMemoryInfo`)."""
 
     def __init__(self, dll_path: Path) -> None:
-        if os.name != "nt" and sys.platform != "darwin":
-            raise OrtCtypesError("onnxruntime_maa.dll ctypes backend is Windows-only")
         self.dll_path = Path(dll_path).resolve()
         self._dll_dir_handle = (
             os.add_dll_directory(str(self.dll_path.parent))
-            if hasattr(os, "add_dll_directory")
+            if os.name == "nt" and hasattr(os, "add_dll_directory")
             else None
         )
         self.env = ctypes.c_void_p(0)
         try:
-            self._lib = (
-                ctypes.WinDLL(str(self.dll_path))
-                if os.name == "nt"
-                else ctypes.CDLL(str(self.dll_path))
-            )
+            loader = ctypes.WinDLL if os.name == "nt" else ctypes.CDLL
+            self._lib = loader(str(self.dll_path))
             self._lib.OrtGetApiBase.argtypes = []
             self._lib.OrtGetApiBase.restype = ctypes.POINTER(_OrtApiBase)
 
@@ -528,7 +538,9 @@ _RUNTIMES_BY_PATH: dict[str, _OrtRuntime] = {}
 
 
 def _get_or_create_runtime(resolved: Path) -> _OrtRuntime | None:
-    key = str(resolved.resolve()).lower()
+    key = str(resolved.resolve())
+    if os.name == "nt":
+        key = key.lower()
     with _RUNTIME_LOCK:
         cached = _RUNTIMES_BY_PATH.get(key)
         if cached is not None:

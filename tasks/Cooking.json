@@ -116,7 +116,9 @@
       "default_check": false,
       "entry": "MaaPetit_AutoCook",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "AutoCook_MaxQuality",

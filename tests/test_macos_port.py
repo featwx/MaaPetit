@@ -569,7 +569,9 @@ class TestQuartzRelativeCameraAndForegroundInput(unittest.TestCase):
             self.assertTrue(fi.window_alive())
             self.assertTrue(fi.foreground())
             self.assertFalse(fi.minimized())
-            self.assertTrue(ForegroundSession._adapter_window_alive(fi))
+            self.assertFalse(fi.supports_background_window_messages)
+            import task_control
+            self.assertTrue(task_control._adapter_window_alive(fi))
 
             fi.key_down("forward")
             fi.key_up("forward")
@@ -1038,7 +1040,7 @@ class TestStage2BAppBundleAndDataIsolation(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.dict(os.environ, {"MAAPETIT_DATA_DIR": td}, clear=False):
-                self.assertEqual(data_root(ROOT), Path(td).resolve())
+                self.assertEqual(data_root(ROOT).resolve(), Path(td).resolve())
             with mock.patch.dict(os.environ, {"MAAPETIT_DATA_DIR": "   "}, clear=False):
                 self.assertEqual(data_root(ROOT), ROOT.resolve())
 

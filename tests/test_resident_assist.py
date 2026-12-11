@@ -18,8 +18,10 @@ ensure_paths()
 
 from claim_assist import (
     CollectionAssistVision,
+    ENCYCLOPEDIA_CAPSULE_ROI,
     ENCYCLOPEDIA_HEADER_ROI,
     ENCYCLOPEDIA_MAIN_BADGE_ROI,
+    ENCYCLOPEDIA_MILESTONE_BAR_ROI,
     ENCYCLOPEDIA_RETURN_PT,
     ENCYCLOPEDIA_SCROLL_POST_DELAY,
     ENCYCLOPEDIA_SCROLL_PT,
@@ -41,6 +43,7 @@ from claim_assist import (
     claim_encyclopedia_collection_value_page,
     claim_footprints_current_page,
     encyclopedia_main_target,
+    find_gift_badges_roi,
     is_encyclopedia_main_header,
     is_encyclopedia_value_header,
 )
@@ -918,6 +921,183 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         )
         self.assertEqual(got_stuck, 0)
         self.assertEqual(len(scrolls_stuck), 1)
+
+    @staticmethod
+    def _paste_circular_badge(
+        canvas: np.ndarray,
+        tpl: np.ndarray,
+        cx: int,
+        cy: int,
+        *,
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
+    ) -> None:
+        """Paste only the circular orange gift-badge foreground (without `gift_badge.png`'s outer corners)."""
+        th, tw = tpl.shape[:2]
+        bw = max(12, int(round(tw * scale_x)))
+        bh = max(12, int(round(th * scale_y)))
+        interp = cv2.INTER_AREA if (bw <= tw and bh <= th) else cv2.INTER_LINEAR
+        resized = tpl if (bw, bh) == (tw, th) else cv2.resize(tpl, (bw, bh), interpolation=interp)
+        yy, xx = np.mgrid[0:bh, 0:bw]
+        mx, my = (bw - 1) / 2.0, (bh - 1) / 2.0
+        mask = (((xx - mx) / (bw * 0.46)) ** 2 + ((yy - my) / (bh * 0.46)) ** 2) <= 1.0
+        x0 = cx - bw // 2
+        y0 = cy - bh // 2
+        dst = canvas[y0 : y0 + bh, x0 : x0 + bw]
+        dst[mask] = resized[mask]
+
+    def test_encyclopedia_16x10_squashed_milestone_and_capsule_badges_on_bright_gold_background(self) -> None:
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+
+        # Simulate a 2560x1600 (16:10) screen captured via MaaFramework 1152x720 and normalized to 1280x720:
+        # - Bright cream background above y=640, dark milestone track with bright golden ticket + stripes below.
+        # - Circular gift badge at (747, 640) is vertically compressed by 0.9x (20x18) with bright cream/gold corners.
+        hi_res = np.full((1600, 2560, 3), (218, 239, 243), dtype=np.uint8)
+        hi_res[1422:1530, 620:2400] = (38, 48, 58)
+        # Golden progress bar stripes + golden milestone ticket at normalized x=700..752, y=633..674.
+        hi_res[1430:1510, 640:1510] = (65, 205, 248)
+        hi_res[1406:1498, 1400:1506] = (95, 220, 252)
+        self._paste_circular_badge(hi_res, tpl, int(round(747 * 2.0)), int(round(640 * 1600 / 720.0)), scale_x=2.0, scale_y=2.0)
+
+        # Wide 7-char collapsed capsule badge position near x=332 (e.g. "水生生物收集度" right edge).
+        hi_collapsed = np.full((1600, 2560, 3), (218, 239, 243), dtype=np.uint8)
+        hi_collapsed[1405:1525, 160:670] = (42, 52, 62)
+        self._paste_circular_badge(
+            hi_collapsed, tpl, int(round(332 * 2.0)), int(round(636 * 1600 / 720.0)), scale_x=2.0, scale_y=2.0
+        )
+
+        # Non-badge orange distractors: solid orange circle (no white gift bow) + golden-orange fish card patch.
+        cv2.circle(hi_res, (1080, 760), 20, (35, 130, 245), -1)
+        hi_res[680:780, 1280:1420] = (55, 165, 242)
+
+        norm_expanded = cv2.resize(
+            cv2.resize(hi_res, (1152, 720), interpolation=cv2.INTER_LINEAR),
+            (1280, 720),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        norm_collapsed = cv2.resize(
+            cv2.resize(hi_collapsed, (1152, 720), interpolation=cv2.INTER_LINEAR),
+            (1280, 720),
+            interpolation=cv2.INTER_LINEAR,
+        )
+
+        bar_hits = find_gift_badges_roi(norm_expanded, tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76)
+        self.assertEqual(len(bar_hits), 1, f"expected 16:10 milestone badge hit, got {bar_hits}")
+        self.assertAlmostEqual(bar_hits[0][0], 747, delta=3)
+        self.assertAlmostEqual(bar_hits[0][1], 640, delta=3)
+
+        # Distractors in the content area must produce zero false positives.
+        all_hits = self.vision.scan_gift_badges(norm_expanded, threshold=0.76)
+        self.assertEqual(len(all_hits), 1, f"expected zero false positives from orange distractors, got {all_hits}")
+
+        cap_hits = find_gift_badges_roi(norm_collapsed, tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76)
+        self.assertEqual(len(cap_hits), 1, f"expected wide 收集度 capsule badge hit, got {cap_hits}")
+        self.assertAlmostEqual(cap_hits[0][0], 332, delta=3)
+
+    def test_encyclopedia_waits_for_milestone_bar_slide_out_and_caps_stuck_milestone_retries(self) -> None:
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+
+        # 1. Collapsed page: active top sub-tab badge + collapsed 收集度 capsule badge (16:10 0.9y).
+        collapsed = np.full((720, 1280, 3), (218, 239, 243), dtype=np.uint8)
+        collapsed[45:63, 569:597] = (60, 220, 245)
+        self._paste_circular_badge(collapsed, tpl, 601, 24, scale_x=1.0, scale_y=0.9)
+        self._paste_circular_badge(collapsed, tpl, 330, 636, scale_x=1.0, scale_y=0.9)
+
+        # 2. Mid-slide frame 1: bar only partially slid out (not yet dark across 380..1160).
+        sliding_1 = np.full((720, 1280, 3), (218, 239, 243), dtype=np.uint8)
+        sliding_1[45:63, 569:597] = (60, 220, 245)
+        self._paste_circular_badge(sliding_1, tpl, 601, 24, scale_x=1.0, scale_y=0.9)
+        sliding_1[640:688, 300:620] = (38, 48, 58)
+
+        # 3. Mid-slide frame 2: bar dark across 380..1160, milestone tickets still sliding into place (no badge yet).
+        sliding_2 = np.full((720, 1280, 3), (218, 239, 243), dtype=np.uint8)
+        sliding_2[45:63, 569:597] = (60, 220, 245)
+        self._paste_circular_badge(sliding_2, tpl, 601, 24, scale_x=1.0, scale_y=0.9)
+        sliding_2[640:688, 300:1180] = (38, 48, 58)
+
+        # 4. Settled expanded bar: 16:10 squashed milestone badge over bright cream + golden ticket at (747, 640).
+        settled = sliding_2.copy()
+        settled[633:674, 700:752] = (85, 215, 250)
+        self._paste_circular_badge(settled, tpl, 747, 640, scale_x=1.0, scale_y=0.9)
+
+        # 5. Post-claim clean bar (top badge & milestone badge both cleared).
+        done = np.full((720, 1280, 3), (218, 239, 243), dtype=np.uint8)
+        done[45:63, 569:597] = (60, 220, 245)
+        done[640:688, 300:1180] = (38, 48, 58)
+
+        state = ["collapsed"]
+        clicks: list[tuple[int, int]] = []
+        scrolls: list[tuple[int, int, int, int, float]] = []
+        sleeps: list[float] = []
+
+        class _FakeRuntime:
+            stopped = False
+
+            def find_text(self, *_a, **_kw):
+                return None
+
+        def _capture():
+            return {
+                "collapsed": collapsed,
+                "sliding_1": sliding_1,
+                "sliding_2": sliding_2,
+                "settled": settled,
+                "done": done,
+            }[state[0]]
+
+        def _sleep(sec: float) -> bool:
+            sleeps.append(round(sec, 2))
+            if state[0] == "sliding_1":
+                state[0] = "sliding_2"
+            elif state[0] == "sliding_2":
+                state[0] = "settled"
+            return True
+
+        def _click(x: int, y: int, _delay: float) -> bool:
+            clicks.append((x, y))
+            if state[0] == "collapsed" and (x, y) == (180, 656):
+                state[0] = "sliding_1"
+            elif state[0] == "settled" and 700 <= x <= 752 and 633 <= y <= 674:
+                state[0] = "done"
+            return True
+
+        got = claim_encyclopedia_category_page(
+            _FakeRuntime(),
+            tpl,
+            return_to_main=False,
+            capture_fn=_capture,
+            click_fn=_click,
+            scroll_fn=lambda *a: (scrolls.append(a), True)[1],
+            sleep_fn=_sleep,
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(got, 1)
+        self.assertEqual(state[0], "done")
+        self.assertEqual(scrolls, [], "must claim settled milestone bar before scrolling content")
+        self.assertEqual(sleeps, [0.25, 0.25])
+        self.assertEqual(clicks[0], (180, 656))
+        self.assertTrue(700 <= clicks[1][0] <= 752 and 633 <= clicks[1][1] <= 674, f"unexpected clicks: {clicks}")
+
+        # Stuck milestone badge (clicks ignored by game): must cap at 2 clicks and never spin 50 loops.
+        stuck_clicks: list[tuple[int, int]] = []
+        stuck_frame = settled.copy()
+        stuck_frame[10:38, 585:618] = (218, 239, 243)  # remove top badge so no scroll fallback needed
+        got_stuck = claim_encyclopedia_category_page(
+            _FakeRuntime(),
+            tpl,
+            return_to_main=False,
+            capture_fn=lambda: stuck_frame,
+            click_fn=lambda x, y, _d: (stuck_clicks.append((x, y)), True)[1],
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(got_stuck, 1)
+        self.assertEqual(len(stuck_clicks), 2)
 
 
 def _make_dialogue_text_frame(seed: int) -> np.ndarray:

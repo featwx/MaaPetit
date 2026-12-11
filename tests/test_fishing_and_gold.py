@@ -277,6 +277,54 @@ class TestFishingHarvestAndRodEquip(unittest.TestCase):
         self.assertGreaterEqual(vision.rod_action_score(snow_with_rod), fv_mod.ROD_ACTION_CC_THRESHOLD)
         self.assertTrue(vision.is_fishing_rod_equipped(snow_with_rod))
 
+    def test_fullscreen_16x9_shifted_scaled_rod_is_recognized_without_fullscreen_flag(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        vision = fv_mod.FishingVision()
+        mask = vision._load_gray("rod_action_icon.png")
+        if mask is None:
+            self.skipTest("rod action template required")
+
+        scaled = cv_mod.cv2.resize(mask, None, fx=0.95, fy=0.95, interpolation=cv_mod.cv2.INTER_AREA)
+        sh, sw = scaled.shape[:2]
+
+        # Fullscreen 16:9 idle rod sits ~25 px further right (x~1158..1199) and slightly smaller
+        # than bordered windowed mode even when Display Profile stays on default Windowed16x9.
+        idle = np.zeros((720, 1280, 3), dtype=np.uint8)
+        idle[649 : 649 + sh, 1158 : 1158 + sw][scaled > 127] = (248, 248, 248)
+        self.assertTrue(vision.is_fishing_rod_equipped(idle))
+
+        # Shifted active/cast rod at x~1203 must still stay outside idle ROD_ACTION_ROI.
+        active = np.zeros((720, 1280, 3), dtype=np.uint8)
+        active[648 : 648 + sh, 1203 : 1203 + sw][scaled > 127] = (248, 248, 248)
+        self.assertFalse(vision.is_fishing_rod_equipped(active))
+        self.assertTrue(vision.is_fishing_rod_active(active))
+
+    def test_wheel_rod_slot_matches_scaled_normal_and_highlighted_icons(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires real OpenCV runtime")
+        vision = fv_mod.FishingVision()
+        mask = vision._load_gray("wheel_rod_icon.png")
+        if mask is None:
+            self.skipTest("wheel rod template required")
+
+        self.assertIsNone(vision.find_wheel_rod_slot(np.zeros((720, 1280, 3), dtype=np.uint8)))
+
+        for scale, center in ((0.90, (642, 191)), (1.05, (642, 182))):
+            interp = cv_mod.cv2.INTER_AREA if scale < 1.0 else cv_mod.cv2.INTER_CUBIC
+            scaled = cv_mod.cv2.resize(mask, None, fx=scale, fy=scale, interpolation=interp)
+            sh, sw = scaled.shape[:2]
+            frame = np.full((720, 1280, 3), (60, 80, 90), dtype=np.uint8)
+            cx, cy = center
+            cv_mod.cv2.circle(frame, (cx, cy), 34, (220, 232, 240), -1)
+            x0, y0 = cx - sw // 2, cy - sh // 2
+            frame[y0 : y0 + sh, x0 : x0 + sw][scaled > 127] = (30, 40, 50)
+            hit = vision.find_wheel_rod_slot(frame)
+            self.assertIsNotNone(hit, f"expected wheel rod hit at scale={scale}")
+            assert hit is not None
+            self.assertLessEqual(abs(hit[0] - cx), 3)
+            self.assertLessEqual(abs(hit[1] - cy), 3)
+
     def test_toggle_wheel_without_refresh_badge_still_clicks_rod_slot_to_close(self) -> None:
         ctrl = _FakeController()
         adapter = _FakeAdapter(ctrl)
@@ -2521,6 +2569,53 @@ class TestReelLoopOptimalStrategy(unittest.TestCase):
         sunset_real = np.full((720, 1280, 3), (65, 85, 110), dtype=np.uint8)
         cv_mod.cv2.line(sunset_real, (420, 330), (600, 450), (44, 98, 254), thickness=3, lineType=cv_mod.cv2.LINE_AA)
         self.assertIsNotNone(fv_mod.FishingVision.detect_red_line(sunset_real))
+
+        # 8. Sunset neon-pink beach filling a huge band of the ROI must NOT trigger false positives,
+        # AND must NOT starve out a real red fishing line crossing near/over the pink beach via
+        # hundreds of long interior Hough chords.
+        pink_beach = np.full((720, 1280, 3), (70, 90, 125), dtype=np.uint8)
+        pink_bgr = tuple(int(x) for x in cv_mod.cv2.cvtColor(np.uint8([[[172, 130, 215]]]), cv_mod.cv2.COLOR_HSV2BGR)[0, 0])
+        cv_mod.cv2.rectangle(pink_beach, (460, 230), (1240, 440), pink_bgr, -1)
+        self.assertIsNone(fv_mod.FishingVision.detect_red_line(pink_beach))
+
+        pink_with_line = pink_beach.copy()
+        cv_mod.cv2.line(pink_with_line, (580, 420), (840, 305), (45, 50, 255), thickness=3, lineType=cv_mod.cv2.LINE_AA)
+        self.assertIsNotNone(fv_mod.FishingVision.detect_red_line(pink_with_line))
+
+    def test_run_reel_loop_adapts_idle_sleep_for_slow_capture(self) -> None:
+        """Slow screencap latency reduces redundant idle sleep so red-line polling stays responsive."""
+        adapter = self._FakeClockAdapter()
+        sleeps: list[float] = []
+
+        def _capture() -> np.ndarray:
+            adapter.now += 0.20  # simulate 200ms slow FramePool capture
+            return np.zeros((4, 4, 3), dtype=np.uint8)
+
+        def _sleep(sec: float) -> bool:
+            sleeps.append(sec)
+            adapter.now += sec
+            return True
+
+        vision = SimpleNamespace(
+            tool_tab_ready=True,
+            is_tool_visible=lambda _f: adapter.now >= 2.00,
+            detect_red_line=lambda _f, region=None: None,
+        )
+
+        res = fv_mod.run_reel_loop(
+            adapter,
+            vision,
+            capture_frame=_capture,
+            sleep_fn=_sleep,
+            is_stopped=lambda: False,
+            now_fn=lambda: adapter.now,
+            reel_timeout=10.0,
+            hdr_guard=False,
+        )
+        self.assertEqual(res.outcome, "caught")
+        # After initial_lift_s (1.10s), polling sleeps must shrink to minimal yield (0.005s), not 0.055s.
+        self.assertIn(0.005, sleeps)
+        self.assertNotIn(0.055, sleeps)
 
     def test_run_reel_loop_suppresses_static_background_red_feature_from_white_lift(self) -> None:
         """Static background red features visible during the initial white-line lift never trigger releases,

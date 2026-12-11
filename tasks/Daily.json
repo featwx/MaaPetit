@@ -501,7 +501,9 @@
       "default_check": false,
       "entry": "MaaPetit_DailyRoutine",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "pipeline_override": {
         "MaaPetit_DailyRoutine": {
@@ -553,7 +555,9 @@
       "default_check": false,
       "entry": "MaaPetit_CropMarket",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "Daily_CropMarketMinRatio",
@@ -572,7 +576,9 @@
       "default_check": false,
       "entry": "MaaPetit_GalacticBazaar",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "GameKey_Map",

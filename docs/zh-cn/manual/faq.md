@@ -57,8 +57,22 @@ MaaPetit 已原生支持 Windows HDR 实时色调映射，**大多数情况下�
 
 MaaPetit 是完全公开源码与 GitHub Actions 构建流程的开源软件。由于独立开源项目未购买高价商业 EV 代码签名证书，且运行包内包含自动化所需的窗口截图与键鼠模拟调用，容易触发部分安全软件的启发式误报。请务必从官方 [GitHub Releases](https://github.com/architect9331/MaaPetit/releases) 或 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=MaaPetit&source=maapetit_readme) 下载，确认压缩包完整后将 MaaPetit 解压文件夹添加进安全软件的信任/排除白名单。
 
+## Linux（GNOME Wayland）常见问题
+
+- **Portal 模式下点击位置偏移，或日志提示「当前游戏截图为 1152×720，与所选画面配置不符」**：
+  - 16:10 显示器全屏运行游戏时，请在「设置 → 任务设置 → 运行行为 → 游戏画面配置」中切为 **`16:10 全屏`**。
+  - 在 GNOME ScreenCast 弹窗中务必选择共享**整个显示器**而非单个窗口，并确认「连接设置」右侧填写的屏幕宽高与该显示器像素分辨率一致。
+- **连接「桌面门户」提示权限失败或点击无效**：确认当前用户对 `/dev/uinput` 具备读写权限；若不便配置 `/dev/uinput`，可改用 `gamescope` 模式（免 `/dev/uinput` 权限）。
+- **「Gamescope」控制器刷新不到实例**：若使用 Flatpak 版启动器（如 `anime-games-launcher`），沙箱内部启动的 Gamescope 不会暴露到宿主机 `$XDG_RUNTIME_DIR`。请改用宿主机 `gamescope` 从外层包装启动（见[连接文档](connection.md#linuxgnome-wayland连接与验证)），并用以下命令自检宿主机是否可见：
+  ```bash
+  ls -la /run/user/$(id -u)/gamescope*
+  pw-cli list-objects Node | grep -i gamescope
+  ```
+- **开始任务报 Python 解释器或依赖错误**：确认仓库根目录已执行 `uv sync`（或将 `MAAPETIT_PYTHON` 指向包含 `maafw` / `numpy` / `opencv-python` / `scipy` 的 Python 3.12 解释器），且通过 `MAAFW_LINUX_DIR=... scripts/linux-dev.sh run` 启动以注入 `MAAFW_BINARY_PATH` 与 `LD_LIBRARY_PATH`。构建与依赖说明见[本地构建与打包](../develop/build.md#linux-开发与运行实验性)。
+- **任务列表里看不到「启动游戏」或「关闭游戏」**：这两个任务依赖 Windows 启动器与 Win32 进程接口，Linux 下按设计隐藏，请通过社区启动器手动启动与退出游戏。
+
 ## 遇到新 Bug 或识别异常如何反馈最有效
 
 1. 复现问题后先不要急着清空日志，打开客户端「**设置 → 调试 → 导出日志**」，一键生成不超过 `24.5 MB` 的诊断压缩包（会自动优先收入最新运行日志与已遮黑 UID 的失败截图）。
-2. 前往 [GitHub Issues](https://github.com/architect9331/MaaPetit/issues) 新建反馈，或加入**用户 QQ 群：1131051992（1 群） / 1139251633（2 群）**。
+2. 前往 [GitHub Issues](https://github.com/architect9331/MaaPetit/issues) 新建反馈，或加入**用户 QQ 群：1131051992（1 群） / 1139251633（2 群） / 1129074063（3 群）**。
 3. 反馈时顺带说明你的**游戏分辨率、窗口或全屏模式（16:9 / 16:10）、是否开启系统 HDR** 以及**触发异常的具体地点/时段**，附上导出的日志压缩包，维护者就能最快定位修复。

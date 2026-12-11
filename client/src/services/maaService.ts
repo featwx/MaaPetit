@@ -261,32 +261,36 @@ export const maaService = {
   /**
    * 查找 WlRoots 可用的 Wayland socket
    */
-  async findWlrootsSockets(): Promise<string[]> {
-    log.info('搜索 WlRoots socket...');
+  async findWlrootsSockets(quiet = false): Promise<string[]> {
+    if (!quiet) log.info('搜索 WlRoots socket...');
     const sockets = isTauri()
       ? await invoke<string[]>('maa_find_wlroots_sockets')
       : await apiGet<string[]>('/maa/wlroots-sockets');
-    log.info('找到 WlRoots socket:', sockets.length, '个');
-    sockets.forEach((socket, i) => {
-      log.debug(`  socket[${i}]: ${socket}`);
-    });
+    if (!quiet) {
+      log.info('找到 WlRoots socket:', sockets.length, '个');
+      sockets.forEach((socket, i) => {
+        log.debug(`  socket[${i}]: ${socket}`);
+      });
+    }
     return sockets;
   },
 
   /**
    * 查找 gamescope 实例（同一 display 上的截图节点 + libei 输入 socket）
    */
-  async findGamescopeInstances(): Promise<GamescopeInstance[]> {
-    log.info('搜索 gamescope 实例...');
+  async findGamescopeInstances(quiet = false): Promise<GamescopeInstance[]> {
+    if (!quiet) log.info('搜索 gamescope 实例...');
     const instances = isTauri()
       ? await invoke<GamescopeInstance[]>('maa_find_gamescope_instances')
       : await apiGet<GamescopeInstance[]>('/maa/gamescope-instances');
-    log.info('找到 gamescope 实例:', instances.length, '个');
-    instances.forEach((inst, i) => {
-      log.debug(
-        `  实例[${i}]: display_no=${inst.display_no}, pipewire_node_id=${inst.pipewire_node_id}, eis_socket_path=${inst.eis_socket_path}`,
-      );
-    });
+    if (!quiet) {
+      log.info('找到 gamescope 实例:', instances.length, '个');
+      instances.forEach((inst, i) => {
+        log.debug(
+          `  实例[${i}]: display_no=${inst.display_no}, pipewire_node_id=${inst.pipewire_node_id}, eis_socket_path=${inst.eis_socket_path}`,
+        );
+      });
+    }
     return instances;
   },
 
@@ -507,8 +511,10 @@ export const maaService = {
    */
   async isRunning(instanceId: string): Promise<boolean> {
     if (!isTauri()) {
-      const state = await this.getInstanceState(instanceId);
-      return state?.isRunning ?? false;
+      const states = await apiGet<{
+        instances?: Record<string, { is_running?: boolean }>;
+      }>('/maa/state');
+      return Boolean(states.instances?.[instanceId]?.is_running);
     }
     const running = await invoke<boolean>('maa_is_running', { instanceId });
     return running;

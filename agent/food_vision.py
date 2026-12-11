@@ -42,27 +42,64 @@ LOW_STAMINA_STRIP_ROI = (585, LOW_STAMINA_TOAST_ROI[1], 110, LOW_STAMINA_TOAST_R
 # - Right-side choice capsules: "继续食用" (862, 354, 125, 46) & "取消" (862, 410, 88, 47)
 OVEREAT_BUBBLE_ROI = (360, 535, 560, 145)
 OVEREAT_CHOICE_ROI = (820, 260, 420, 250)
-OVEREAT_CANCEL_KEYWORDS = ("取消",)
-OVEREAT_CONTINUE_KEYWORDS = ("继续食用", "确定食用", "确认食用")
+MIRACLE_MODAL_ROI = (260, 200, 760, 380)
+OVEREAT_CANCEL_KEYWORDS = ("取消", "cancel")
+OVEREAT_CONTINUE_KEYWORDS = ("继续食用", "繼續食用", "确定食用", "確定食用", "确认食用", "eat more")
+MIRACLE_CONFIRM_BUTTON_LABELS = (
+    "继续食用",
+    "繼續食用",
+    "eat more",
+    "确定",
+    "確定",
+    "确认",
+    "確認",
+    "confirm",
+)
+MIRACLE_FOOD_CONFIRM_KEYWORDS = (
+    "难得烹饪",
+    "難得烹飪",
+    "奇迹般的美味",
+    "奇蹟般的美味",
+    "miracle of flavor",
+    "exceptionally prepared",
+)
 OVEREAT_CONFIRM_KEYWORDS = (
     "还不是很饿",
+    "還不是很餓",
     "不是很饿",
     "似乎还是很饱",
+    "似乎還是很飽",
     "还是很饱",
     "即便再吃",
+    "无法增加力气",
+    "無法增加體力",
     "需要吃饭吗",
+    "需要吃飯嗎",
     "无法恢复",
     "无法完全恢复",
     "不会恢复",
     "溢出",
     "继续食用",
+    "繼續食用",
     "确定食用",
+    "確定食用",
     "是否食用",
     "确认食用",
     "饱食度已满",
     "体力已满",
     "力气已满",
+    "还没消化完",
+    "還沒消化完",
+    "still full",
+    "won't increase my strength",
+    "wont increase my strength",
+    "very hungry",
+    "still want to eat",
+    "eat more",
+    "still digesting",
+    *MIRACLE_FOOD_CONFIRM_KEYWORDS,
 )
+OVEREAT_CHOICE_SETTLED_MAX_CX = 925.0
 
 EAT_SETTLE_TIMEOUT_S = 4.2
 OVEREAT_TOAST_COOLDOWN_S = 1.2
@@ -75,63 +112,212 @@ EMPTY_SLOT_GRAY_CC_THRESHOLD = 0.78
 LOW_STAMINA_TOAST_CC_THRESHOLD = 0.78
 
 
+def _matches_any_keyword(text: str, keywords: Iterable[str]) -> bool:
+    if not text:
+        return False
+    lowered = text.casefold()
+    return any(kw.casefold() in lowered for kw in keywords)
+
+
+def _matches_ocr_lines(texts: Iterable[str], keywords: Iterable[str]) -> bool:
+    parts = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    if not parts:
+        return False
+    return _matches_any_keyword("".join(parts), keywords) or _matches_any_keyword(" ".join(parts), keywords)
+
+
+def is_miracle_food_confirm_texts(texts: Iterable[str]) -> bool:
+    """Return True if OCR lines indicate the miracle-dish confirmation prompt (TextMap 4692)."""
+    return _matches_ocr_lines(texts, MIRACLE_FOOD_CONFIRM_KEYWORDS)
+
+
 def is_overeat_confirm_texts(texts: Iterable[str]) -> bool:
     """Return True if OCR lines indicate the game's full-stamina / overeat confirmation prompt."""
-    joined = "".join(t.strip() for t in texts if isinstance(t, str) and t.strip())
-    if not joined:
-        return False
-    return any(kw in joined for kw in OVEREAT_CONFIRM_KEYWORDS)
+    return _matches_ocr_lines(texts, OVEREAT_CONFIRM_KEYWORDS)
 
 
-def _detect_overeat_confirm(runtime, image: np.ndarray) -> tuple[bool, object | None]:
-    """Check whether an overeat confirmation prompt is visible and return `(confirmed, cancel_hit)`."""
-    choice_hits = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=image)
-    choice_texts = [getattr(h, "text", "") for h in choice_hits]
-    has_continue_choice = any(
-        any(kw in t for kw in OVEREAT_CONTINUE_KEYWORDS) for t in choice_texts
-    )
-    cancel_hit = next(
+def _find_cancel_hit(hits: Iterable[object]) -> object | None:
+    return next(
         (
             h
-            for h in choice_hits
-            if any(kw in getattr(h, "text", "") for kw in OVEREAT_CANCEL_KEYWORDS)
+            for h in hits
+            if _matches_any_keyword(str(getattr(h, "text", "") or ""), OVEREAT_CANCEL_KEYWORDS)
             and getattr(h, "box", None)
         ),
         None,
     )
 
-    confirmed = has_continue_choice
-    if not confirmed:
-        bubble_hits = runtime.ocr(roi=OVEREAT_BUBBLE_ROI, frame=image)
-        bubble_texts = [getattr(h, "text", "") for h in bubble_hits]
-        confirmed = is_overeat_confirm_texts((*choice_texts, *bubble_texts))
-        if confirmed and cancel_hit is None:
-            cancel_hit = next(
-                (
-                    h
-                    for h in bubble_hits
-                    if any(kw in getattr(h, "text", "") for kw in OVEREAT_CANCEL_KEYWORDS)
-                    and getattr(h, "box", None)
-                ),
-                None,
-            )
-    return (confirmed, cancel_hit)
+
+def _find_miracle_confirm_hit(hits: Iterable[object]) -> object | None:
+    """Find the positive button (`确定` / `继续食用` / `Confirm` / `Eat More`), ignoring prompt sentences."""
+    for h in hits:
+        if not getattr(h, "box", None):
+            continue
+        raw = str(getattr(h, "text", "") or "").strip()
+        if not raw or len(raw) > 12:
+            continue
+        if any(bad in raw for bad in ("吗", "嗎", "?", "？", "美味", "奇迹", "奇蹟", "烹饪", "烹飪", "食用吗")):
+            continue
+        if _matches_any_keyword(raw, MIRACLE_CONFIRM_BUTTON_LABELS):
+            return h
+    return None
 
 
-def dismiss_overeat_confirm(runtime, frame: np.ndarray | None = None) -> bool:
-    """Detect and cancel the "现在似乎还不是很饿 / 似乎还是很饱" choice dialog without eating.
+def _detect_overeat_confirm(
+    runtime,
+    image: np.ndarray,
+    *,
+    inspect_bubble: bool = False,
+) -> tuple[bool, object | None, bool]:
+    """Check whether an eating confirmation prompt is visible.
 
-    In 《星布谷地》 this prompt renders as a standard bottom cream dialogue bubble paired with
-    two right-side charcoal choice capsules (`继续食用` and `取消`). Clicking `取消` dismisses
-    it cleanly without consuming food.
+    Returns `(confirmed, cancel_hit, is_miracle_dish)`.
     """
+    choice_hits = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=image)
+    choice_texts = [str(getattr(h, "text", "") or "") for h in choice_hits]
+    has_continue_choice = any(
+        _matches_any_keyword(t, OVEREAT_CONTINUE_KEYWORDS) for t in choice_texts
+    )
+    cancel_hit = _find_cancel_hit(choice_hits)
+
+    confirmed = has_continue_choice
+    is_miracle = False
+    if not confirmed or inspect_bubble:
+        bubble_hits = runtime.ocr(roi=OVEREAT_BUBBLE_ROI, frame=image)
+        bubble_texts = [str(getattr(h, "text", "") or "") for h in bubble_hits]
+        all_texts = (*choice_texts, *bubble_texts)
+        is_miracle = is_miracle_food_confirm_texts(all_texts)
+        if not confirmed:
+            confirmed = is_overeat_confirm_texts(all_texts)
+        if confirmed and cancel_hit is None:
+            cancel_hit = _find_cancel_hit(bubble_hits)
+    return (confirmed, cancel_hit, is_miracle)
+
+
+def _click_cancel_box(runtime, box: tuple[int, int, int, int], *, post_delay: float = 0.35, hold_alt: bool = False) -> bool:
+    if hold_alt:
+        bx, by, bw, bh = (int(v) for v in box)
+        cx, cy = bx + bw // 2, by + bh // 2
+        click_fn = getattr(runtime, "click", None)
+        if callable(click_fn):
+            try:
+                return click_fn(cx, cy, post_delay=post_delay, hold_alt=True) is not False
+            except TypeError:
+                pass
+    return runtime.click_box(box, post_delay=post_delay) is not False
+
+
+def _settle_choice_hit(
+    runtime,
+    hit: object | None,
+    finder: Callable[[Iterable[object]], object | None],
+) -> object | None:
+    """Wait briefly when a right-side choice capsule is still sliding leftward into position."""
+    if hit is None or getattr(runtime, "stopped", False):
+        return hit
+    box = getattr(hit, "box", None)
+    if not box or len(box) != 4:
+        return hit
+    cx = float(box[0]) + float(box[2]) / 2.0
+    if cx <= OVEREAT_CHOICE_SETTLED_MAX_CX:
+        return hit
+    sleep_fn = getattr(runtime, "sleep", None)
+    capture_fn = getattr(runtime, "capture", None)
+    if not (callable(sleep_fn) and callable(capture_fn)):
+        return hit
+    best_hit = hit
+    prev_cx = cx
+    for _ in range(2):
+        sleep_fn(0.25)
+        if getattr(runtime, "stopped", False):
+            break
+        refreshed = capture_fn()
+        if refreshed is None:
+            break
+        retry_hits = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=refreshed)
+        next_hit = finder(retry_hits)
+        if next_hit is None:
+            break
+        best_hit = next_hit
+        next_box = next_hit.box
+        next_cx = float(next_box[0]) + float(next_box[2]) / 2.0
+        if next_cx <= OVEREAT_CHOICE_SETTLED_MAX_CX or abs(next_cx - prev_cx) <= 6.0:
+            break
+        prev_cx = next_cx
+    return best_hit
+
+
+def _settle_cancel_hit(runtime, cancel_hit: object | None) -> object | None:
+    return _settle_choice_hit(runtime, cancel_hit, _find_cancel_hit)
+
+
+def _confirm_miracle_food_dialog(
+    runtime,
+    image: np.ndarray,
+    *,
+    known_miracle: bool = False,
+    hold_alt: bool = False,
+) -> bool:
+    """Confirm eating a miracle dish when the user placed it in `[Z]` and hunger is 0.
+
+    Supports both center confirmation modals (`确定` / `Confirm`) and dialogue choice capsules
+    (`继续食用` / `Eat More`). Never clicks unless the prompt explicitly matches TextMap 4692.
+    """
+    choice_hits = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=image)
+    confirm_hit = _find_miracle_confirm_hit(choice_hits)
+    is_miracle = known_miracle or is_miracle_food_confirm_texts(
+        str(getattr(h, "text", "") or "") for h in choice_hits
+    )
+    if not is_miracle or confirm_hit is None:
+        modal_hits = runtime.ocr(roi=MIRACLE_MODAL_ROI, frame=image)
+        if not is_miracle:
+            is_miracle = is_miracle_food_confirm_texts(
+                str(getattr(h, "text", "") or "") for h in modal_hits
+            )
+        if is_miracle and confirm_hit is None:
+            confirm_hit = _find_miracle_confirm_hit(modal_hits)
+    if not is_miracle:
+        return False
+
+    if confirm_hit is None and not getattr(runtime, "stopped", False):
+        sleep_fn = getattr(runtime, "sleep", None)
+        capture_fn = getattr(runtime, "capture", None)
+        if callable(sleep_fn) and callable(capture_fn):
+            sleep_fn(0.4)
+            if not getattr(runtime, "stopped", False):
+                refreshed = capture_fn()
+                if refreshed is not None:
+                    retry_choices = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=refreshed)
+                    confirm_hit = _find_miracle_confirm_hit(retry_choices)
+                    if confirm_hit is None:
+                        retry_modal = runtime.ocr(roi=MIRACLE_MODAL_ROI, frame=refreshed)
+                        confirm_hit = _find_miracle_confirm_hit(retry_modal)
+
+    confirm_hit = _settle_choice_hit(runtime, confirm_hit, _find_miracle_confirm_hit)
+    if confirm_hit is None:
+        return False
+    if not _click_cancel_box(runtime, confirm_hit.box, post_delay=0.35, hold_alt=hold_alt):
+        return False
+    runtime.log("检测到奇迹美味料理的食用确认框，已自动确认食用。", detail=True)
+    return True
+
+
+def _dismiss_overeat_confirm_detailed(
+    runtime,
+    frame: np.ndarray | None = None,
+    *,
+    inspect_bubble: bool = False,
+) -> tuple[bool, bool]:
+    """Detect and cancel an eating confirmation dialog; returns `(dismissed, is_miracle_dish)`."""
     image = runtime.capture() if frame is None else frame
     if image is None:
-        return False
+        return (False, False)
 
-    confirmed, cancel_hit = _detect_overeat_confirm(runtime, image)
+    confirmed, cancel_hit, is_miracle = _detect_overeat_confirm(
+        runtime, image, inspect_bubble=inspect_bubble
+    )
     if not confirmed:
-        return False
+        return (False, False)
 
     # The dialogue bubble can finish fading in ~0.4s before the right-side choice capsules appear.
     # Wait briefly once for the `取消` capsule so we click it cleanly instead of relying on Esc.
@@ -144,25 +330,41 @@ def dismiss_overeat_confirm(runtime, frame: np.ndarray | None = None) -> bool:
                 refreshed = capture_fn()
                 if refreshed is not None:
                     retry_hits = runtime.ocr(roi=OVEREAT_CHOICE_ROI, frame=refreshed)
-                    cancel_hit = next(
-                        (
-                            h
-                            for h in retry_hits
-                            if any(kw in getattr(h, "text", "") for kw in OVEREAT_CANCEL_KEYWORDS)
-                            and getattr(h, "box", None)
-                        ),
-                        None,
-                    )
+                    cancel_hit = _find_cancel_hit(retry_hits)
+
+    cancel_hit = _settle_cancel_hit(runtime, cancel_hit)
 
     if cancel_hit is not None:
-        if runtime.click_box(cancel_hit.box, post_delay=0.35) is False:
-            return False
-        runtime.log("检测到「还不是很饿」的进食确认框，已自动取消并继续。", detail=True)
-        return True
+        if not _click_cancel_box(runtime, cancel_hit.box, post_delay=0.35, hold_alt=False):
+            return (False, is_miracle)
+        if is_miracle:
+            runtime.log(
+                "检测到奇迹美味料理的食用确认框，已自动取消避免误食（请将快捷栏 [Z] 更换为普通料理）。",
+                detail=False,
+            )
+        else:
+            runtime.log("检测到「还不是很饿」的进食确认框，已自动取消并继续。", detail=True)
+        return (True, is_miracle)
     if runtime.press_key(VK_ESCAPE, post_delay=0.35) is False:
-        return False
-    runtime.log("检测到「还不是很饿」的进食确认框，已按 Esc 取消并继续。", detail=True)
-    return True
+        return (False, is_miracle)
+    if is_miracle:
+        runtime.log(
+            "检测到奇迹美味料理的食用确认框，已按 Esc 取消避免误食（请将快捷栏 [Z] 更换为普通料理）。",
+            detail=False,
+        )
+    else:
+        runtime.log("检测到「还不是很饿」的进食确认框，已按 Esc 取消并继续。", detail=True)
+    return (True, is_miracle)
+
+
+def dismiss_overeat_confirm(runtime, frame: np.ndarray | None = None) -> bool:
+    """Detect and cancel the "现在似乎还不是很饿 / 似乎还是很饱" choice dialog without eating.
+
+    In 《星布谷地》 this prompt renders as a standard bottom cream dialogue bubble paired with
+    two right-side charcoal choice capsules (`继续食用` and `取消`). Clicking `取消` dismisses
+    it cleanly without consuming food.
+    """
+    return _dismiss_overeat_confirm_detailed(runtime, frame, inspect_bubble=False)[0]
 
 
 def perform_safe_eat(
@@ -220,15 +422,47 @@ def perform_safe_eat(
             return False
         return True
 
-    def _after_overeat_dismiss() -> tuple[bool, int, np.ndarray | None] | None:
-        """Verify state after cancelling an overeat prompt without re-pressing `Z` on full stamina."""
+    def _retry_close_stuck_overeat_modal() -> bool:
+        """If the eating confirmation dialog survived the first click, retry Alt+click and Esc."""
         nonlocal latest
-        latest = runtime.capture()
+        retried = False
+        for retry_idx in range(2):
+            if runtime.stopped or latest is None:
+                return retried
+            still_open, retry_cancel_hit, _ = _detect_overeat_confirm(
+                runtime, latest, inspect_bubble=False
+            )
+            if not still_open:
+                return retried
+            retried = True
+            if retry_idx == 0 and retry_cancel_hit is not None:
+                retry_cancel_hit = _settle_cancel_hit(runtime, retry_cancel_hit)
+                if retry_cancel_hit is not None:
+                    _click_cancel_box(runtime, retry_cancel_hit.box, post_delay=0.35, hold_alt=True)
+                else:
+                    runtime.press_key(VK_ESCAPE, post_delay=0.35)
+            else:
+                runtime.press_key(VK_ESCAPE, post_delay=0.35)
+            if runtime.stopped:
+                return retried
+            rechk = runtime.capture()
+            if rechk is None:
+                latest = None
+                return retried
+            latest = rechk
+            if _is_gameplay_hud_visible(latest):
+                return retried
+        return retried
+
+    def _poll_after_dismiss_once(*, was_miracle: bool) -> tuple[bool, int, np.ndarray | None] | None:
+        nonlocal latest
         if latest is None:
             return (False, 0, None)
         hud_ok = _is_gameplay_hud_visible(latest)
         st_after = food_vision.inspect(latest)
-        if _is_recovered(latest, st_after, hud_visible=hud_ok):
+        if was_miracle and (hud_ok or st_after.hunger_zero):
+            return (False, 0, latest)
+        if not was_miracle and _is_recovered(latest, st_after, hud_visible=hud_ok):
             return (True, 0, latest)
         if st_after.hunger_zero:
             return None
@@ -237,7 +471,6 @@ def perform_safe_eat(
         fade_step_s = max(0.15, min(0.4, float(poll_interval_s)))
         max_polls = max(1, int(round(OVEREAT_TOAST_COOLDOWN_S / fade_step_s)))
         fade_deadline = task_time.monotonic() + OVEREAT_TOAST_COOLDOWN_S
-        polled_st = st_after
         for _ in range(max_polls):
             if runtime.stopped:
                 return (False, 0, latest)
@@ -253,23 +486,43 @@ def perform_safe_eat(
             latest = polled
             polled_hud = _is_gameplay_hud_visible(latest)
             polled_st = food_vision.inspect(latest)
-            if _is_recovered(latest, polled_st, hud_visible=polled_hud):
+            if was_miracle and (polled_hud or polled_st.hunger_zero):
+                return (False, 0, latest)
+            if not was_miracle and _is_recovered(latest, polled_st, hud_visible=polled_hud):
                 return (True, 0, latest)
             if polled_st.hunger_zero:
                 return None
+        return False  # sentinel: cooldown elapsed without HUD returning
 
+    def _after_overeat_dismiss(*, was_miracle: bool = False) -> tuple[bool, int, np.ndarray | None] | None:
+        """Verify state after cancelling an overeat prompt without re-pressing `Z` on full stamina."""
+        nonlocal latest
+        latest = runtime.capture()
+        first = _poll_after_dismiss_once(was_miracle=was_miracle)
+        if first is not False:
+            return first
+
+        # First cancel click may have landed mid-slide or been swallowed without Alt cursor mode.
+        if _retry_close_stuck_overeat_modal():
+            second = _poll_after_dismiss_once(was_miracle=was_miracle)
+            if second is not False:
+                return second
+
+        if was_miracle:
+            return (False, 0, latest)
         if started_from_toast:
             return (False, 0, latest)
         # When full stamina auto-hides the `[Z]` widget and no `idle_hud_ready_fn` is available,
         # confirm the overeat prompt actually closed; the game itself already proved hunger > 0.
-        if idle_hud_ready_fn is None and not _detect_overeat_confirm(runtime, latest)[0]:
+        if idle_hud_ready_fn is None and latest is not None and not _detect_overeat_confirm(runtime, latest)[0]:
             return (True, 0, latest)
         return (False, 0, latest)
 
     # Step 0: If an overeat confirmation dialog is already blocking the screen, cancel it first.
     if latest is not None and not food_vision.is_hud_visible(latest) and not _is_gameplay_hud_visible(latest):
-        if dismiss_overeat_confirm(runtime, latest):
-            settled = _after_overeat_dismiss()
+        dismissed_0, miracle_0 = _dismiss_overeat_confirm_detailed(runtime, latest, inspect_bubble=True)
+        if dismissed_0:
+            settled = _after_overeat_dismiss(was_miracle=miracle_0)
             if settled is not None:
                 return settled
 
@@ -312,14 +565,17 @@ def perform_safe_eat(
                 if (
                     not food_vision.is_hud_visible(latest)
                     and not _is_gameplay_hud_visible(latest)
-                    and dismiss_overeat_confirm(runtime, latest)
                 ):
-                    settled_pre = _after_overeat_dismiss()
-                    if settled_pre is not None:
-                        return settled_pre
-                    if latest is None:
-                        return (False, 0, None)
-                    continue
+                    dismissed_pre, miracle_pre = _dismiss_overeat_confirm_detailed(
+                        runtime, latest, inspect_bubble=True
+                    )
+                    if dismissed_pre:
+                        settled_pre = _after_overeat_dismiss(was_miracle=miracle_pre)
+                        if settled_pre is not None:
+                            return settled_pre
+                        if latest is None:
+                            return (False, 0, None)
+                        continue
             rem = pre_deadline - task_time.monotonic()
             if rem <= 0.0:
                 break
@@ -348,6 +604,7 @@ def perform_safe_eat(
         deadline = task_time.monotonic() + max(0.5, float(settle_timeout_s))
         saw_modal = False
         saw_eat_anim = False
+        miracle_confirm_clicks = 0
         toast_wait_polls = 0
         max_toast_wait_polls = max(1, math.ceil(0.9 / max(0.15, float(poll_interval_s))))
         while not runtime.stopped:
@@ -382,24 +639,48 @@ def perform_safe_eat(
                     toast_wait_polls += 1
                     continue
                 return (True, 1, latest)
-            # If pressing Z opened an overeat confirmation modal (occluding the bottom-right HUD),
-            # cancel it immediately and wait for the dialog/toast to settle without double-pressing Z.
+            # If pressing Z opened an eating confirmation prompt (occluding the bottom-right HUD):
+            # - Miracle dish confirmation (TextMap 4692): the user placed it in `[Z]`, so confirm eating
+            #   and keep waiting for the chewing animation to recover stamina.
+            # - Fullness / overeat confirmation (TextMap 4698/4701): cancel without double-pressing Z.
             if not z_hud_up and not hud_up:
-                if dismiss_overeat_confirm(runtime, latest):
-                    saw_modal = True
-                    settled = _after_overeat_dismiss()
-                    if settled is not None:
-                        return settled
-                    break
+                overeat_confirmed, _, is_miracle_bubble = _detect_overeat_confirm(
+                    runtime, latest, inspect_bubble=True
+                )
+                if is_miracle_bubble or not overeat_confirmed:
+                    if miracle_confirm_clicks < 2 and _confirm_miracle_food_dialog(
+                        runtime,
+                        latest,
+                        known_miracle=is_miracle_bubble,
+                        hold_alt=(miracle_confirm_clicks > 0),
+                    ):
+                        miracle_confirm_clicks += 1
+                        saw_eat_anim = True
+                        deadline = max(deadline, task_time.monotonic() + max(0.5, float(settle_timeout_s)))
+                        continue
+                if overeat_confirmed and not is_miracle_bubble:
+                    dismissed_loop, _ = _dismiss_overeat_confirm_detailed(
+                        runtime, latest, inspect_bubble=False
+                    )
+                    if dismissed_loop:
+                        saw_modal = True
+                        settled = _after_overeat_dismiss(was_miracle=False)
+                        if settled is not None:
+                            return settled
+                        break
             if task_time.monotonic() >= deadline:
                 break
         if saw_modal:
             continue
         # Final check before retrying Z: make sure no confirmation dialog is sitting on screen.
-        if latest is not None and dismiss_overeat_confirm(runtime, latest):
-            settled = _after_overeat_dismiss()
-            if settled is not None:
-                return settled
+        if latest is not None:
+            dismissed_final, miracle_final = _dismiss_overeat_confirm_detailed(
+                runtime, latest, inspect_bubble=True
+            )
+            if dismissed_final:
+                settled = _after_overeat_dismiss(was_miracle=miracle_final)
+                if settled is not None:
+                    return settled
         # Re-check slot before sending a second Z in case food just ran out.
         if latest is not None:
             st_retry = food_vision.inspect(latest)

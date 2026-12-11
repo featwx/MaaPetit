@@ -27,7 +27,7 @@ use super::utils::{emit_callback_event, get_maafw_dir, handle_task_callback, nor
 const MIN_MAAFW_VERSION: &str = "5.12.1";
 
 /// Linux 控制器所需的最小 MaaFramework 版本（libei 输入 / gamescope 发现 / Portal 辅助）
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 const MIN_LINUX_MAAFW_VERSION: &str = "5.13.0-beta.3";
 
 #[cfg(any(target_os = "macos", test))]
@@ -172,7 +172,7 @@ fn ensure_macos_maafw_version() -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn linux_maafw_version_supported(current: &str) -> bool {
     let Ok(current) = semver::Version::parse(current.trim().trim_start_matches('v')) else {
         return false;
@@ -199,6 +199,16 @@ fn ensure_linux_maafw_version() -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn ensure_linux_maafw_version() -> Result<(), String> {
     Ok(())
+}
+
+/// `CompositeLibrary` 对 `libMaaToolkit` 是静默可选加载；缺库时直接调用 FFI shim 会 panic。
+/// 这里统一转成可读错误，避免整个客户端进程被终止。
+fn catch_toolkit_ffi<T>(api: &str, call: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| {
+        format!(
+            "{api} 调用失败：MaaFramework 工具库不可用（缺少 libMaaToolkit 或其依赖库）。"
+        )
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1259,7 +1269,8 @@ pub async fn find_wlroots_sockets_impl(state: Arc<MaaState>) -> Result<Vec<Strin
     tokio::task::spawn_blocking(move || {
         // Linux 平台上，Toolkit::find_desktop_windows 返回项中的 window_name
         // 即为可用的 wayland socket 名称。
-        let windows = Toolkit::find_desktop_windows().map_err(|e| e.to_string())?;
+        let windows = catch_toolkit_ffi("MaaToolkitDesktopWindowList", Toolkit::find_desktop_windows)
+            .and_then(|result| result.map_err(|e| e.to_string()))?;
 
         let mut result_sockets = Vec::new();
         for w in windows {
@@ -1325,7 +1336,11 @@ pub async fn find_gamescope_instances_impl(
 
     tokio::task::spawn_blocking(move || {
         ensure_linux_maafw_version()?;
-        let instances = Toolkit::find_gamescope_instances().map_err(|e| e.to_string())?;
+        let instances = catch_toolkit_ffi(
+            "MaaToolkitFindGamescopeInstances",
+            Toolkit::find_gamescope_instances,
+        )
+        .and_then(|result| result.map_err(|e| e.to_string()))?;
 
         let result_instances: Vec<GamescopeInstance> = instances
             .into_iter()
@@ -1850,8 +1865,11 @@ pub async fn connect_controller_impl(
                         guard.clone()
                     };
 
-                    let helper =
-                        maa_framework::toolkit::PortalHelper::new().map_err(|e| e.to_string())?;
+                    let helper = catch_toolkit_ffi(
+                        "MaaToolkitPortalHelperCreate",
+                        maa_framework::toolkit::PortalHelper::new,
+                    )
+                    .and_then(|result| result.map_err(|e| e.to_string()))?;
 
                     if let Some(t) = token.as_deref() {
                         if !t.is_empty() {
@@ -1859,7 +1877,18 @@ pub async fn connect_controller_impl(
                         }
                     }
                     helper.set_persist(true);
-                    helper.open_stream().map_err(|e| e.to_string())?;
+                    if let Err(error) = helper.open_stream() {
+                        // 保存的 restore token 失效时，下次连接不应继续复用它。
+                        if token.as_deref().is_some_and(|value| !value.is_empty()) {
+                            warn!(
+                                "Portal open_stream failed with saved restore token; clearing stale token: {error}"
+                            );
+                            if let Ok(mut guard) = state_arc.portal_restore_token.lock() {
+                                *guard = None;
+                            }
+                        }
+                        return Err(error.to_string());
+                    }
 
                     pw_fd = Some(helper.get_pipewire_fd());
                     pw_node = Some(helper.get_pipewire_node_id());
@@ -2151,6 +2180,7 @@ pub fn run_task_impl(
     pipeline_override: &str,
     selected_task_id: Option<&str>,
 ) -> Result<i64, String> {
+    let _task_start = super::update::reserve_task_start(state)?;
     // 提前声明在锁守卫之前，确保即使重建过程中提前 `?` 返回也在释放 instances 锁后 drop。
     let mut stale_tasker: Option<crate::hdr::BoundTasker> = None;
     let task_id = {
@@ -2804,6 +2834,75 @@ mod dual_monitor_window_tests {
             win32_screencap_method_name(Win32ScreencapMethod::GDI.bits()),
             "GDI"
         );
+    }
+}
+
+#[cfg(test)]
+mod linux_controller_tests {
+    use super::*;
+
+    #[test]
+    fn builds_gamescope_and_portal_linux_configs() {
+        use maa_framework::common::{LinuxInputMethod, LinuxScreencapMethod};
+
+        let gamescope = build_linux_controller_config(
+            LinuxScreencapMethod::PIPEWIRE.bits(),
+            LinuxInputMethod::LIBEI.bits(),
+            None,
+            None,
+            Some(42),
+            None,
+            None,
+            None,
+            Some("/run/user/1000/gamescope-0-ei"),
+            Some(true),
+        );
+        assert_eq!(gamescope.screencap_method, LinuxScreencapMethod::PIPEWIRE.bits());
+        assert_eq!(gamescope.input_method, LinuxInputMethod::LIBEI.bits());
+        assert_eq!(gamescope.pw_node_id, Some(42));
+        assert_eq!(
+            gamescope.eis_socket_path.as_deref(),
+            Some("/run/user/1000/gamescope-0-ei")
+        );
+        assert_eq!(gamescope.use_win32_vk_code, Some(true));
+
+        let portal = build_linux_controller_config(
+            LinuxScreencapMethod::PIPEWIRE.bits(),
+            LinuxInputMethod::UINPUT.bits(),
+            None,
+            Some(9),
+            Some(8),
+            Some("/dev/uinput"),
+            Some(1920),
+            Some(1080),
+            None,
+            Some(true),
+        );
+        assert_eq!(portal.screencap_method, LinuxScreencapMethod::PIPEWIRE.bits());
+        assert_eq!(portal.input_method, LinuxInputMethod::UINPUT.bits());
+        assert_eq!(portal.pw_socket_fd, Some(9));
+        assert_eq!(portal.pw_node_id, Some(8));
+        assert_eq!(portal.uinput_path.as_deref(), Some("/dev/uinput"));
+        assert_eq!(portal.uinput_screen_width, Some(1920));
+        assert_eq!(portal.uinput_screen_height, Some(1080));
+        assert_eq!(portal.use_win32_vk_code, Some(true));
+    }
+
+    #[test]
+    fn toolkit_panics_become_readable_errors() {
+        let result = catch_toolkit_ffi::<()>("MaaToolkitDesktopWindowList", || panic!("boom"));
+        let error = result.unwrap_err();
+        assert!(error.contains("MaaToolkitDesktopWindowList"));
+        assert!(error.contains("libMaaToolkit"));
+        assert_eq!(catch_toolkit_ffi("ok", || 7), Ok(7));
+    }
+
+    #[test]
+    fn linux_version_gate_accepts_supported_and_rejects_old() {
+        assert!(linux_maafw_version_supported("5.14.2"));
+        assert!(linux_maafw_version_supported("v5.13.0-beta.3"));
+        assert!(!linux_maafw_version_supported("5.12.1"));
+        assert!(!linux_maafw_version_supported("garbage"));
     }
 }
 

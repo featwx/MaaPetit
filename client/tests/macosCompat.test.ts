@@ -1,7 +1,9 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import { isControllerAllowed } from '@/stores/helpers';
 import { useAppStore } from '@/stores/appStore';
-import { isMacOSAutoUpdateDisabled } from '@/services/silentUpdater';
+import { isMacOSAutoUpdateDisabled, tryAutoInstallUpdate } from '@/services/silentUpdater';
+import { resolvePreferredController } from '@/utils/controller';
+import type { ControllerItem } from '@/types/interface';
 
 describe('macOS controller & auto-update compatibility', () => {
   afterEach(() => {
@@ -16,9 +18,17 @@ describe('macOS controller & auto-update compatibility', () => {
     expect(isControllerAllowed({}, 'petit_macos', 'deny')).toBe(true);
   });
 
-  it('disables in-app Windows auto-updates only when backendOS is macos', () => {
+  it('resolves MacOS controller as fallback when no Win32 controller is present', () => {
+    const controllers: ControllerItem[] = [
+      { name: 'petit_macos', type: 'MacOS' },
+    ];
+    expect(resolvePreferredController(controllers)?.name).toBe('petit_macos');
+  });
+
+  it('disables in-app Windows auto-updates only when backendOS is macos', async () => {
     useAppStore.setState({ backendOS: 'macos' });
     expect(isMacOSAutoUpdateDisabled()).toBe(true);
+    expect(await tryAutoInstallUpdate()).toBe(false);
 
     useAppStore.setState({ backendOS: 'windows' });
     expect(isMacOSAutoUpdateDisabled()).toBe(false);

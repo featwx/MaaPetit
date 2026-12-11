@@ -5,8 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const fixture = vi.hoisted(() => ({
   state: {} as Record<string, any>,
   busy: false,
+  dailyReserved: false,
   fishing: false,
   desktop: true,
+  invoke: vi.fn(),
   install: vi.fn(),
   restart: vi.fn(),
   save: vi.fn(),
@@ -25,6 +27,7 @@ const fixture = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: fixture.invoke }));
 vi.mock('@/stores/appStore', () => ({
   useAppStore: Object.assign(
     (select?: (state: any) => unknown) => select ? select(fixture.state) : fixture.state,
@@ -32,7 +35,10 @@ vi.mock('@/stores/appStore', () => ({
   ),
 }));
 vi.mock('@/utils/paths', () => ({ isTauri: () => fixture.desktop }));
-vi.mock('@/services/explorationService', () => ({ explorationOwnsWindow: () => fixture.busy }));
+vi.mock('@/services/explorationService', () => ({
+  explorationOwnsWindow: () => fixture.busy,
+  dailyWindowReserved: () => fixture.dailyReserved,
+}));
 vi.mock('@/services/fishingService', () => ({ fishingBusy: () => fixture.fishing }));
 vi.mock('@/i18n', () => ({
   default: { t: (key: string) => key },
@@ -69,10 +75,13 @@ vi.mock('../src/components/ui/Modal', () => ({
 
 import {
   applyUpdateAndRestart,
+  checkForSilentUpdate,
   checkForUpdateNow,
   hasActionableUpdateAttention,
   scheduleAutoUpdateChecks,
+  setAutoTaskLaunchPending,
   startUpdateDownload,
+  tryAutoInstallUpdate,
   updateStatusTranslationKey,
 } from '../src/services/silentUpdater';
 import {
@@ -93,8 +102,10 @@ import koKR from '../src/i18n/locales/ko-KR';
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.busy = false;
+  fixture.dailyReserved = false;
   fixture.fishing = false;
   fixture.desktop = true;
+  fixture.invoke.mockImplementation(async (cmd: string) => (cmd === 'begin_update_install' ? true : undefined));
   fixture.state = {
     downloadStatus: 'completed',
     installStatus: 'idle',
@@ -238,19 +249,25 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
   });
 });
 
-describe('explicit apply and silent download controller', () => {
-  it.each(['task', 'exploration', 'fishing'])('refuses to interrupt %s', async kind => {
+describe('mandatory auto-update and idle install controller', () => {
+  it.each(['task', 'exploration', 'fishing', 'dailyWindow'])('refuses to interrupt %s', async kind => {
     fixture.state.instances = kind === 'task' ? [{ isRunning: true }] : [];
     fixture.busy = kind === 'exploration';
     fixture.fishing = kind === 'fishing';
+    fixture.dailyReserved = kind === 'dailyWindow';
 
     await applyUpdateAndRestart();
 
     expect(fixture.warning).toHaveBeenCalledOnce();
     expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.warning.mockClear();
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.warning).not.toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
   });
 
-  it('applies only on explicit call and serializes duplicate clicks', async () => {
+  it('serializes duplicate install triggers and restarts with afterUpdate guard', async () => {
     expect(fixture.install).not.toHaveBeenCalled();
 
     await Promise.all([applyUpdateAndRestart(), applyUpdateAndRestart()]);
@@ -263,10 +280,11 @@ describe('explicit apply and silent download controller', () => {
     }));
     expect(fixture.clear).toHaveBeenCalledOnce();
     expect(fixture.restart).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
     expect(fixture.state.setShowUpdateDialog).not.toHaveBeenCalledWith(true);
   });
 
-  it('reports install failure without restarting and allows another click', async () => {
+  it('reports install failure without restarting, skips auto-retry loop, and allows manual retry', async () => {
     fixture.install.mockRejectedValueOnce(new Error('fallback directory C:/new-version'));
 
     await applyUpdateAndRestart();
@@ -275,19 +293,49 @@ describe('explicit apply and silent download controller', () => {
     expect(fixture.state.installStatus).toBe('failed');
     expect(fixture.restart).not.toHaveBeenCalled();
 
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.install).toHaveBeenCalledTimes(1);
+
     await applyUpdateAndRestart();
     expect(fixture.restart).toHaveBeenCalledOnce();
   });
 
-  it('finishes a background download without applying or opening a panel', async () => {
+  it('auto-installs and restarts immediately after download completes when idle', async () => {
     fixture.state.downloadStatus = 'idle';
+    fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
+
+    await startUpdateDownload();
+    await vi.waitFor(() => expect(fixture.restart).toHaveBeenCalledOnce());
+
+    expect(fixture.state.downloadStatus).toBe('completed');
+    expect(fixture.install).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('defers auto-install while a task is running, then installs once idle', async () => {
+    fixture.state.downloadStatus = 'idle';
+    fixture.state.instances = [{ isRunning: true }];
     fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
 
     await startUpdateDownload();
 
     expect(fixture.state.downloadStatus).toBe('completed');
     expect(fixture.install).not.toHaveBeenCalled();
-    expect(fixture.state.setShowUpdateDialog).not.toHaveBeenCalled();
+    expect(fixture.warning).not.toHaveBeenCalled();
+
+    fixture.state.instances = [];
+    await expect(tryAutoInstallUpdate()).resolves.toBe(true);
+    expect(fixture.install).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('defers auto-install while autostart launch is pending, then triggers when settled', async () => {
+    setAutoTaskLaunchPending(true);
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    setAutoTaskLaunchPending(false);
+    await vi.waitFor(() => expect(fixture.restart).toHaveBeenCalledOnce());
   });
 });
 
@@ -505,7 +553,7 @@ describe('persistent installation recovery state', () => {
     }
   });
 
-  it('downloads an available update after a user check when auto-update is disabled', async () => {
+  it('always checks and downloads regardless of legacy autoUpdate=false config', async () => {
     vi.stubEnv('DEV', false);
     const result = {
       hasUpdate: true,
@@ -515,15 +563,36 @@ describe('persistent installation recovery state', () => {
       filename: 'update.zip',
     };
     fixture.check.mockResolvedValue(result);
+    fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
+    fixture.state.instances = [{ isRunning: true }];
     fixture.state.mirrorChyanSettings = { autoUpdate: false, channel: 'stable' };
     fixture.state.projectInterface.github = 'architect9331/MaaPetit';
     fixture.state.downloadStatus = 'idle';
 
-    await checkForUpdateNow();
+    await checkForSilentUpdate(true);
 
     expect(fixture.check).toHaveBeenCalledOnce();
     expect(fixture.state.updateInfo).toEqual(result);
     expect(fixture.download).toHaveBeenCalledOnce();
+  });
+
+  it('omits any opt-out auto-update switch from settings and relies on channel switching', () => {
+    vi.stubEnv('DEV', false);
+    fixture.state.downloadStatus = 'idle';
+    fixture.state.updateInfo = null;
+    fixture.state.projectInterface = {
+      name: 'MaaPetit',
+      version: '0.2.1',
+      mirrorchyan_rid: 'fixture-project',
+      github: 'https://github.com/example/fixture',
+    };
+    fixture.state.language = 'zh-CN';
+    fixture.state.interfaceTranslations = { 'zh-CN': {} };
+
+    const settings = renderToStaticMarkup(createElement(UpdateSection));
+    expect(settings).toContain('mirrorChyan.channelStable');
+    expect(settings).toContain('mirrorChyan.channelBeta');
+    expect(settings).not.toContain('aria-label="silentUpdate.autoUpdate"');
   });
 });
 

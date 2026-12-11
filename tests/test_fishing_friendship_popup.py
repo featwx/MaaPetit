@@ -14,7 +14,9 @@ from fishing_vision import (
     BLOCKING_DISMISS_POINT,
     FRIENDSHIP_PROMPT_ROI,
     FRIENDSHIP_TITLE_ROI,
+    _has_friendship_completion_cue,
     dismiss_fishing_blocking_popup,
+    has_fishing_social_popup,
 )
 
 
@@ -83,3 +85,21 @@ class FriendshipPopupTests(unittest.TestCase):
         self.assertIs(newest, runtime.popup)
         self.assertEqual(runtime.clicks, [(*BLOCKING_DISMISS_POINT, False),
                                           (*BLOCKING_DISMISS_POINT, True)])
+
+    def test_sunlit_grass_does_not_trigger_friendship_cue(self):
+        self.assertTrue(_has_friendship_completion_cue(_overlay()))
+        self.assertTrue(has_fishing_social_popup(_overlay()))
+
+        # Morning sunlit yellow-green grass (HSV ~ 42, 132, 202) in the top-center star band
+        # must not trigger the friendship completion pre-check (Issue #164).
+        grass_bgr = cv2.cvtColor(np.array([[[42, 132, 202]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+        grass = np.full((720, 1280, 3), (120, 145, 70), dtype=np.uint8)
+        grass[135:245, 580:700] = grass_bgr
+        self.assertFalse(_has_friendship_completion_cue(grass))
+        self.assertFalse(has_fishing_social_popup(grass))
+
+        # Bright sunlit backdrop around a gold patch is not a dimmed modal overlay.
+        bright_bg = np.full((720, 1280, 3), (185, 205, 175), dtype=np.uint8)
+        for x in (610, 670):
+            cv2.ellipse(bright_bg, (x, 192), (36, 38), 0, 0, 360, (40, 214, 247), -1)
+        self.assertFalse(_has_friendship_completion_cue(bright_bg))

@@ -198,16 +198,16 @@ export default {
       "redownload": "重新下载更新",
       "retryInstall": "重试安装",
       "recheck": "重新检查",
-      "autoUpdate": "后台自动更新",
-      "autoUpdateHint": "静默检查并下载，点击顶栏箭头后应用并重启",
+      "autoUpdate": "自动更新（强制保持最新）",
+      "autoUpdateHint": "自动检查并下载更新，任务空闲时自动安装并重启；通过下方「正式版 / 公测版」频道控制更新频率与稳定性。",
       "interval": "检查周期",
       "minutes": "{{count}} 分钟",
-      "listening": "等待后台检查更新",
+      "listening": "自动更新已开启，将定期检查当前频道的新版本",
       "downloading": "正在后台下载 {{version}}（{{percent}}%）",
-      "ready": "{{version}} 已下载，点击重启并更新",
-      "applying": "正在应用更新并重启…",
+      "ready": "{{version}} 已下载，任务空闲后将自动安装并重启",
+      "applying": "正在自动安装更新并重启…",
       "failed": "更新失败，点击重试或查看设置",
-      "busy": "任务正在运行，请先停止任务再点击更新。",
+      "busy": "任务正在运行，任务结束后将自动安装并重启。",
       "settings": "打开更新设置",
       "updated": "已更新至 {{version}}",
       "gotIt": "知道了",
@@ -767,6 +767,7 @@ export default {
     portal: 'Portal',
     uinputWidth: '宽 (px)',
     uinputHeight: '高 (px)',
+    uinputSizeRequired: 'UInput 需要填写屏幕宽高（像素），例如 1920 × 1080。',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 窗口',
     macosPermissionsRequired:
@@ -834,7 +835,7 @@ export default {
     collapse: '折叠上方面板',
     scrollToLogs: '查看日志',
     freeOpenSourceNotice:
-      '【免费开源声明】MaaPetit 完全免费开源，官方从未在闲鱼/淘宝等任何平台售卖，如您是付费购买请立即申请退款并举报商家！官方仓库：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633',
+      '【免费开源声明】MaaPetit 完全免费开源，官方从未在闲鱼/淘宝等任何平台售卖，如您是付费购买请立即申请退款并举报商家！官方仓库：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633 / 1129074063',
     // 日志消息
     messages: {
       // 连接消息
@@ -907,7 +908,7 @@ export default {
     freeNoticeTitle: '免费开源防骗声明',
     freeNoticeBody:
       'MaaPetit 完全免费开源，官方从未在闲鱼、淘宝、拼多多等任何平台售卖，也不存在付费卡密或激活码。如果你是通过付费购买获得的本软件，请立即申请退款并举报商家！',
-    freeNoticeChannels: '官方 QQ 群：1131051992 / 1139251633 · 官方仓库：',
+    freeNoticeChannels: '官方 QQ 群：1131051992 / 1139251633 / 1129074063 · 官方仓库：',
     freeNoticeMirrorNote:
       '注：Mirror酱 仅为可选第三方高速下载通道，软件本体 100% 免费，与任何收费商家无关。',
   },
@@ -1467,6 +1468,11 @@ export default {
         shortLabel: '跳跃',
         hint: '遇到右侧黄色跳跃提示自动按空格翻越障碍',
       },
+      AssistAutoSprint: {
+        label: '自动疾跑',
+        shortLabel: '疾跑',
+        hint: '游戏在前台时，移动中识别右下角跑步图标，自动按 Shift 疾跑',
+      },
       AssistAutoCatch: {
         label: '自动赶海',
         shortLabel: '赶海',
@@ -1532,7 +1538,7 @@ export default {
     freeNoticeBody:
       'MaaPetit 完全免费开源，官方从未在闲鱼、淘宝、拼多多等任何平台售卖，也不存在付费卡密或激活码。如果你是通过付费购买获得的本软件，请立即申请退款并举报商家！',
     freeNoticeChannels:
-      '官方仓库：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633',
+      '官方仓库：https://github.com/architect9331/MaaPetit · 官方 QQ 群：1131051992 / 1139251633 / 1129074063',
     freeNoticeMirrorNote:
       '注：Mirror酱 仅为可选第三方高速下载通道，软件本体 100% 免费，与任何收费商家无关。',
     disclaimerBody:

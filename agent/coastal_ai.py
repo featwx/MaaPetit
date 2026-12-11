@@ -1,9 +1,9 @@
 """Registration-free ONNX AI vision detectors for 《星布谷地》(Petit Planet) fishing.
 
 Runs pure-CPU ONNX inference with zero extra Python dependencies by reusing
-MaaFramework's bundled `maafw/onnxruntime_maa.dll` via `ctypes` (with automatic
+MaaFramework's bundled ONNX Runtime shared library via `ctypes` (with automatic
 fallback to OpenCV's `cv2.dnn` CPU backend), loading ONNX weights from memory
-buffers so Windows install paths containing non-ASCII characters work reliably:
+buffers so install paths containing non-ASCII characters work reliably:
 
 1. `FishDetectorAI` (`resource/model/fish/fish_det.onnx`, YOLOv8n 640x384):
    Detects ordinary fish shadows / schools (`class 0`) and gold-rimmed high-quality
@@ -89,9 +89,9 @@ class PierObstacleState:
 def _load_onnx_net(model_path: Path, *, prefer_ort: bool = True):
     """Load an ONNX network from bytes so non-ASCII Windows paths never fail.
 
-    Prefers MaaFramework's bundled `onnxruntime_maa.dll` via `ctypes` for ~2x faster
+    Prefers MaaFramework's bundled ONNX Runtime library via `ctypes` for ~2x faster
     and ~7-11x lower-CPU pure-CPU inference, falling back transparently to `cv2.dnn`
-    whenever the DLL is unavailable or initialization fails.
+    whenever the shared library is unavailable or initialization fails.
     """
     if not model_path.is_file():
         return None

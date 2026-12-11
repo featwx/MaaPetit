@@ -42,7 +42,7 @@ MaaPetit 采用 MaaFramework ProjectInterface v2 规范（`interface_version: 2`
 | `mirrorchyan_rid` | `"MaaPetit"` | Mirror酱分发资源 ID，`mirrorchyan_multiplatform` 设为 `true` |
 | `auto_update_ui` / `auto_update_maafw` | `true` / `true` | 允许客户端托管界面与底层框架更新检查 |
 | `icon` | `"resource/icon.png"` | 应用图标相对路径 |
-| `agent_OS` | `["win"]` | 当前支持的目标操作系统标识 |
+| `agent_OS` | `["win", "linux"]` | 当前支持的目标操作系统标识 |
 
 ### 多语言映射与 `$i18n_key` 解析
 
@@ -62,26 +62,22 @@ MaaPetit 采用 MaaFramework ProjectInterface v2 规范（`interface_version: 2`
 
 ### 控制器声明（`controller`）
 
-MaaPetit 仅声明一个名为 `petit_windows` 的 Win32 控制器：
+MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux 控制器（前端会根据后端操作系统自动过滤不可用的类型）：
 
-| 字段 | 值 | 含义 |
-| --- | --- | --- |
-| `name` | `"petit_windows"` | 任务与资源绑定的控制器标识 |
-| `type` | `"Win32"` | 使用 Windows 桌面窗口句柄通信 |
-| `display_short_side` | `720` | 截图短边缩放基准；16:9 窗口统一归一化到 `1280x720` 逻辑坐标系 |
-| `permission_required` | `true` | 游戏以管理员权限运行时，客户端也须具备管理员权限才能发送键鼠输入 |
-| `win32.class_regex` | `"^(UnityWndClass\|UnrealWindow)$"` | 匹配游戏窗口类名 |
-| `win32.window_regex` | `"^\\s*(Petit\\s*Planet\|星布谷地)\\s*$"` | 匹配中英文客户端窗口标题 |
-| `win32.screencap` | `"FramePool"` | 默认采用 Windows Graphics Capture（WGC）帧池截图 |
-| `win32.screencap_fallbacks` | `["DXGI_DesktopDup_Window", "ScreenDC", "PrintWindow"]` | 主截图方式不可用时的回退顺序 |
-| `win32.mouse` / `win32.keyboard` | `"Seize"` / `"Seize"` | 键鼠控制模式（配合 `mouse_guard` 实现光标借用防护与归位） |
+| 字段 | `petit_windows` | `petit_linux_gamescope` | `petit_linux_portal` | 说明 |
+| --- | --- | --- | --- | --- |
+| `type` | `"Win32"` | `"Linux"` | `"Linux"` | 底层控制器类型 |
+| `display_short_side` | `720` | `720` | `720` | 截图短边缩放基准；16:9 窗口统一归一化到 `1280x720` 逻辑坐标系 |
+| 截图方式 | `FramePool`（回退 `DXGI_DesktopDup_Window` → `ScreenDC` → `PrintWindow`） | `PipeWire`（`pipewire_source: "Gamescope"`） | `PipeWire`（`pipewire_source: "Portal"`） | Windows 走桌面窗口帧池；Linux 走 PipeWire 节点或 ScreenCast 门户 |
+| 输入方式 | `mouse: "Seize"`, `keyboard: "Seize"` | `input: "Libei"`（`use_win32_vk_code: true`） | `input: "UInput"`（`use_win32_vk_code: true`） | Linux 启用 `use_win32_vk_code: true`，自动将 Win32 VK 键码映射为 Linux evdev 码 |
+| 其他关键字段 | `permission_required: true`，`class_regex` / `window_regex` | 运行时自动发现 Gamescope 节点与 EIS socket | 连接时弹出 ScreenCast 门户并由桌面输入屏幕像素尺寸 | Windows 端开启 HDR 兼容时还会外挂 `CustomController` 代理 |
 
 当桌面端 `hdrCaptureMode` 处于 `auto`（默认）或 `force` 时，Rust 宿主会在 `Win32Controller` 外层透明挂载零 PNG 编解码的 `CustomController` 完成 FP16 GPU 色调映射，外层同样按 `display_short_side: 720` 输出 `CV_8UC3` 图像（16:10 全屏模式下改由 `set_screenshot_use_raw_size(true)` 保留原生尺寸并交由 Python `game_view.py` 换算）。
 
 ### 资源与 Agent 进程（`resource` / `agent`）
 
-- `resource`：固定声明 `"default"` 资源集，`path` 为 `["./resource"]`，绑定 `controller: ["petit_windows"]`。MaaFramework 从 `./resource/pipeline/` 与 `./resource/model/ocr/` 加载流水线和 OCR 模型。
-- `agent`：`child_exec` 为 `"./python/python.exe"`，`child_args` 为 `["-u", "./agent/main.py"]`。MaaFramework 启动 AgentClient 后，会自动把生成的 `AgentIdentifier`（`socket_id`）追加到 `child_args` 末尾拉起子进程。
+- `resource`：固定声明 `"default"` 资源集，`path` 为 `["./resource"]`，绑定 `controller: ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"]`。MaaFramework 从 `./resource/pipeline/` 与 `./resource/model/ocr/` 加载流水线和 OCR 模型。
+- `agent`：`child_exec` 保留 `"./python/python.exe"`，`child_args` 为 `["-u", "./agent/main.py"]`。MaaFramework 启动 AgentClient 后，会自动把生成的 `AgentIdentifier`（`socket_id`）追加到 `child_args` 末尾拉起子进程。在非 Windows 平台上，若 `./python/python.exe` 不存在，Rust 端 `maa_agent.rs` 会按 `MAAPETIT_PYTHON` → `./python/bin/python3` → `./python/bin/python` → `./.venv/bin/python3` → `./venv/bin/python3` → `PATH` 中的 `python3` 自动解析解释器，既不破坏 Windows 便携包与 HTTP 白名单校验，也兼容 Linux venv/系统 Python。
 
 ### 任务分组与开发隐藏组（`group` / `HIDDEN_GROUPS`）
 

@@ -896,7 +896,9 @@
       "default_check": true,
       "entry": "MaaPetit_Fishing",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "Fishing_MaxCasts",
@@ -919,7 +921,9 @@
       "default_check": false,
       "entry": "MaaPetit_CoastalFishing",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "CoastalFishing_MaxCatches",
@@ -940,7 +944,9 @@
       "default_check": false,
       "entry": "MaaPetit_BazaarBridgeFishing",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "BazaarFishing_MaxCatches",
@@ -960,7 +966,9 @@
       "default_check": false,
       "entry": "MaaPetit_CoastalPatrolTest",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "CoastalPatrolTest_Profile"
@@ -977,7 +985,9 @@
       "default_check": false,
       "entry": "MaaPetit_PierBypassTest",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "PierBypassTest_PostPassDistance"
@@ -994,7 +1004,9 @@
       "default_check": false,
       "entry": "MaaPetit_InspectUI",
       "controller": [
-        "petit_windows"
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal"
       ],
       "option": [
         "Inspect_Tag"
